@@ -287,38 +287,85 @@
   display: flex;
   flex-direction: column;
   background: rgba(14, 16, 26, 0.97);
-  padding: 14px;
+  padding: 0;
   user-select: none;
-  overflow-y: auto; /* 内容超高时可滚动，避免按钮被挤出窗口 */
-  scrollbar-width: thin;
-  scrollbar-color: rgba(111, 139, 255, 0.5) transparent;
+  overflow: hidden; /* 滚动交给 .config-pages，底栏固定可见 */
   -webkit-app-region: no-drag; /* ★ 防止全屏顶栏拖拽区域抢走设置面板的点击 */
 }
-#chat-config-view::-webkit-scrollbar, #full-chat-config-view::-webkit-scrollbar {
-  width: 6px;
+/* 设置内容区（唯一滚动区域） */
+.config-pages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(111, 139, 255, 0.5) transparent;
 }
-#chat-config-view::-webkit-scrollbar-track, #full-chat-config-view::-webkit-scrollbar-track {
-  background: transparent;
-}
-#chat-config-view::-webkit-scrollbar-thumb, #full-chat-config-view::-webkit-scrollbar-thumb {
+.config-pages::-webkit-scrollbar { width: 6px; }
+.config-pages::-webkit-scrollbar-track { background: transparent; }
+.config-pages::-webkit-scrollbar-thumb {
   background: linear-gradient(180deg, rgba(111, 139, 255, 0.45), rgba(154, 111, 255, 0.45));
   border-radius: 3px;
   border: 1px solid rgba(255, 255, 255, 0.06);
 }
-#chat-config-view::-webkit-scrollbar-thumb:hover, #full-chat-config-view::-webkit-scrollbar-thumb:hover {
+.config-pages::-webkit-scrollbar-thumb:hover {
   background: linear-gradient(180deg, rgba(111, 139, 255, 0.85), rgba(154, 111, 255, 0.85));
 }
-.config-title {
-  color: #e6ecff;
+/* 设置顶栏：标题 + 关闭 */
+.config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  flex: 0 0 auto;
+  border-bottom: 1px solid rgba(140, 160, 255, 0.16);
+  background: rgba(255, 255, 255, 0.03);
+}
+.config-head-title {
   font-size: 14px;
-  font-weight: 600;
-  margin-bottom: 12px;
-  text-align: center;
+  font-weight: 700;
+  color: #e6ecff;
+  letter-spacing: 0.5px;
+}
+.config-close {
+  border: none;
+  background: transparent;
+  color: #8a94ad;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+.config-close:hover { color: #ffffff; background: rgba(255, 255, 255, 0.08); }
+/* 设置主体：桌宠模式上下结构，全屏模式左右分栏 */
+.config-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.config-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #e6ecff;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 10px;
+  letter-spacing: 0.3px;
+}
+.config-title::before {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #6f8bff, #9a6fff);
 }
 .config-sub-title {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px dashed rgba(140, 160, 255, 0.2);
+  margin: 0;
+  padding: 0;
+  border: none;
   font-size: 13px;
 }
 .config-field {
@@ -384,12 +431,16 @@
   scrollbar-width: thin;
   scrollbar-color: rgba(111, 139, 255, 0.5) transparent;
 }
-.config-buttons {
+/* 设置底栏：固定可见，不再被内容挤出 */
+.config-footer {
   display: flex;
   gap: 8px;
-  margin-top: auto;
+  padding: 10px 14px;
+  flex: 0 0 auto;
+  border-top: 1px solid rgba(140, 160, 255, 0.16);
+  background: rgba(255, 255, 255, 0.03);
 }
-.config-buttons button {
+.config-footer button {
   flex: 1;
   border: none;
   border-radius: 10px;
@@ -397,33 +448,22 @@
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  transition: all 0.15s ease;
 }
-#chat-config-save {
+.config-footer button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#chat-config-save, #full-chat-config-save {
   background: linear-gradient(135deg, #6f8bff, #9a6fff);
   color: #fff;
 }
-#chat-config-back {
+#chat-config-back, #full-chat-config-back {
   background: rgba(255, 255, 255, 0.1);
   color: #c4cde4;
 }
-#chat-config-save:hover { filter: brightness(1.15); }
-#chat-config-back:hover { background: rgba(255, 255, 255, 0.18); }
-
-/* 设置面板右上角关闭按钮 */
-#config-close, #full-config-close {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #c4cde4;
-  font-size: 14px;
-  cursor: pointer;
-  z-index: 1;
-}
+#chat-config-save:hover:not(:disabled), #full-chat-config-save:hover:not(:disabled) { filter: brightness(1.15); }
+#chat-config-back:hover, #full-chat-config-back:hover { background: rgba(255, 255, 255, 0.18); }
 #config-close:hover, #full-config-close:hover { background: rgba(255, 255, 255, 0.2); }
 
 /* 消息朗读喇叭按钮 */
@@ -656,15 +696,18 @@ body.mode-full #chat-toggle { display: none; }
 /* ===== 设置面板标签页 ===== */
 .config-tabs {
   display: flex;
+  flex-wrap: wrap; /* 桌宠窄窗口：页签换行，保证 6 个全部可见 */
   gap: 6px;
-  margin-bottom: 14px;
-  padding-bottom: 10px;
+  padding: 10px 12px;
+  flex: 0 0 auto;
   border-bottom: 1px solid rgba(140, 160, 255, 0.15);
+  background: rgba(255, 255, 255, 0.02);
 }
 .config-tab {
-  flex: 1;
-  padding: 7px 0;
-  border-radius: 8px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 7px 12px;
+  border-radius: 20px;
   border: 1px solid rgba(140, 160, 255, 0.2);
   background: rgba(255, 255, 255, 0.04);
   color: rgba(255, 255, 255, 0.55);
@@ -677,13 +720,40 @@ body.mode-full #chat-toggle { display: none; }
   border-color: rgba(140, 160, 255, 0.4);
 }
 .config-tab.active {
-  background: linear-gradient(135deg, rgba(120, 145, 255, 0.35), rgba(160, 120, 255, 0.25));
+  background: linear-gradient(135deg, rgba(120, 145, 255, 0.4), rgba(160, 120, 255, 0.3));
   color: #ffffff;
-  border-color: rgba(140, 160, 255, 0.6);
+  border-color: rgba(140, 160, 255, 0.65);
   box-shadow: 0 0 12px rgba(120, 145, 255, 0.25);
+}
+/* 未保存标记：页签角标圆点 */
+.config-tab.dirty::after {
+  content: "●";
+  display: inline-block;
+  margin-left: 4px;
+  color: #ffd76a;
+  font-size: 9px;
+  vertical-align: 2px;
 }
 .config-tab-page.hidden {
   display: none;
+}
+/* 全屏模式：左侧导航 + 右侧内容 */
+body.mode-full #full-chat-config-view .config-body {
+  flex-direction: row;
+}
+body.mode-full #full-chat-config-view .config-tabs {
+  flex-direction: column;
+  width: 150px;
+  flex: 0 0 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-bottom: none;
+  border-right: 1px solid rgba(140, 160, 255, 0.15);
+  padding: 12px 8px;
+}
+body.mode-full #full-chat-config-view .config-tab {
+  width: 100%;
+  text-align: left;
 }
 
 /* ===== 知识库路径选择行 ===== */
@@ -840,4 +910,71 @@ body.mode-full #chat-toggle { display: none; }
 
 .config-phone-group.hidden {
   display: none;
+}
+
+/* ===== 设置界面设计系统（卡片 / 密码 / 状态 / Toast） ===== */
+.cfg-card {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(140, 160, 255, 0.14);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.pw-row {
+  display: flex;
+  gap: 6px;
+}
+.pw-row input {
+  flex: 1;
+}
+.pw-toggle {
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #9aa6c8;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 10px;
+  transition: all 0.15s ease;
+}
+.pw-toggle:hover {
+  border-color: rgba(140, 160, 255, 0.5);
+  color: #e6ecff;
+}
+.config-field input[type="checkbox"] {
+  accent-color: #7f9cff;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+.cfg-status {
+  font-size: 12px;
+  line-height: 1.4;
+}
+.cfg-status.ok { color: #7fe0b0; }
+.cfg-status.fail { color: #ff8f9f; }
+.cfg-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 72px;
+  transform: translateX(-50%);
+  background: rgba(20, 28, 48, 0.96);
+  border: 1px solid rgba(140, 160, 255, 0.35);
+  color: #dff0ff;
+  padding: 8px 16px;
+  border-radius: 10px;
+  font-size: 12px;
+  z-index: 60;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  animation: cfgToastIn 0.18s ease;
+}
+.cfg-toast.fail {
+  border-color: rgba(255, 120, 140, 0.4);
+  color: #ffc4cd;
+}
+@keyframes cfgToastIn {
+  from { opacity: 0; transform: translateX(-50%) translateY(6px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }

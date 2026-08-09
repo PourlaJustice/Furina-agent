@@ -14,16 +14,28 @@ $out = Join-Path $root 'dev-restart.log'
 $err = Join-Path $root 'dev-restart.err.log'
 Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
 
-Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'npm run dev' -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
+$proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'npm run dev' -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
 
-Write-Host '正在启动桌宠，请稍候…' -ForegroundColor Cyan
-Start-Sleep -Seconds 10
+Write-Host '正在启动桌宠，首次启动需要先编译，请稍候（最多约 2 分钟）…' -ForegroundColor Cyan
 
-$procs = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'furina-agent' -and $_.Name -eq 'electron.exe' }
-if ($procs) {
+# ★ 轮询等待 Electron 进程出现：首次启动要先编译（tsc + vite），10 秒往往不够
+$deadline = (Get-Date).AddSeconds(120)
+$started = $false
+while ((Get-Date) -lt $deadline) {
+  Start-Sleep -Seconds 3
+  $procs = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'furina-agent' -and $_.Name -eq 'electron.exe' }
+  if ($procs) {
+    $started = $true
+    break
+  }
+  # 如果启动进程已经退出（编译失败等），立即结束等待并查看日志
+  if ($proc.HasExited) { break }
+}
+
+if ($started) {
   Write-Host '启动成功！芙宁娜应该已经出现在桌面上了。' -ForegroundColor Green
 } else {
   Write-Host '启动似乎没有成功，请把下面的日志内容发给开发者：' -ForegroundColor Red
-  if (Test-Path $out) { Get-Content -LiteralPath $out -Tail 20 }
+  if (Test-Path $out) { Get-Content -LiteralPath $out -Tail 30 }
   if (Test-Path $err) { Get-Content -LiteralPath $err -Tail 10 }
 }

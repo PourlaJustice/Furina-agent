@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>芙宁娜点歌台</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  * { box-sizing: border-box; user-select: none; }
+  body { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; color: #e7eeff; }
+  .card {
+    position: relative;
+    margin: 10px;
+    height: calc(100vh - 20px);
+    border-radius: 16px;
+    background: linear-gradient(180deg, rgba(24, 28, 46, 0.97), rgba(12, 14, 24, 0.97));
+    border: 1px solid rgba(111, 139, 255, 0.35);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .bar {
+    -webkit-app-region: drag;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px 8px 14px;
+    background: linear-gradient(90deg, rgba(111, 139, 255, 0.22), rgba(154, 111, 255, 0.16));
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: move;
+    flex: 0 0 auto;
+  }
+  .bar .brand { font-size: 12px; font-weight: 700; letter-spacing: 0.5px; }
+  .bar button {
+    -webkit-app-region: no-drag;
+    border: none;
+    background: transparent;
+    color: #8a94ad;
+    font-size: 16px;
+    cursor: pointer;
+    line-height: 1;
+    padding: 2px 4px;
+  }
+  .bar button:hover { color: #fff; }
+  .body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 10px 14px;
+  }
+  .cover {
+    width: 104px;
+    height: 104px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, rgba(111, 139, 255, 0.35), rgba(154, 111, 255, 0.35));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 42px;
+    overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    flex: 0 0 auto;
+  }
+  .cover img { width: 100%; height: 100%; object-fit: cover; }
+  .idle { font-size: 11px; color: #8a94ad; text-align: center; line-height: 1.7; }
+  #info {
+    width: 100%;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .title {
+    font-size: 14px;
+    font-weight: 700;
+    text-align: center;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .artist {
+    font-size: 11.5px;
+    color: #aab6d4;
+    text-align: center;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .seek {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 92%;
+  }
+  .seek .t {
+    font-size: 10px;
+    color: #7f8aa6;
+    min-width: 32px;
+    text-align: center;
+  }
+  .controls { display: flex; align-items: center; gap: 14px; }
+  .ctrl {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: none;
+    cursor: pointer;
+    font-size: 16px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e7eeff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.12s ease, filter 0.12s ease;
+  }
+  .ctrl:hover { transform: scale(1.08); filter: brightness(1.15); }
+  .ctrl.main {
+    width: 50px;
+    height: 50px;
+    background: linear-gradient(135deg, rgba(111, 139, 255, 0.95), rgba(154, 111, 255, 0.95));
+    font-size: 20px;
+  }
+  .volume { display: flex; align-items: center; gap: 6px; width: 82%; }
+  .volume span { font-size: 11px; color: #8a94ad; }
+  input[type="range"] {
+    -webkit-appearance: none;
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.18);
+    outline: none;
+    cursor: pointer;
+  }
+  .seek input[type="range"] { flex: 1; }
+  .volume input[type="range"] { flex: 1; }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #8fa8ff;
+    cursor: pointer;
+  }
+  /* ---- 歌单视图（前后五首 + 分页） ---- */
+  .queue-view {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 8px 10px 10px;
+    width: 100%;
+  }
+  .qsource-row {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .qsource-row .qmini-btn {
+    flex: 1;
+  }
+  .qmini-btn.active {
+    background: linear-gradient(135deg, rgba(120, 145, 255, 0.45), rgba(160, 120, 255, 0.35));
+    color: #ffffff;
+    border-color: rgba(140, 160, 255, 0.65);
+  }
+  .qmeta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .qmeta-row span { font-size: 11px; color: #aab6d4; }
+  .qmini-btn {
+    border: 1px solid rgba(140, 160, 255, 0.3);
+    background: rgba(120, 150, 255, 0.14);
+    color: #c8d4ff;
+    font-size: 11px;
+    border-radius: 8px;
+    padding: 5px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease;
+  }
+  .qmini-btn:hover { background: rgba(120, 150, 255, 0.28); }
+  .qmini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .qlist {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .qlist::-webkit-scrollbar { width: 5px; }
+  .qlist::-webkit-scrollbar-thumb { background: rgba(111, 139, 255, 0.45); border-radius: 3px; }
+  .qrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #e7eeff;
+  }
+  .qrow:hover { background: rgba(255, 255, 255, 0.06); }
+  .qrow.active {
+    background: linear-gradient(135deg, rgba(120, 145, 255, 0.3), rgba(160, 120, 255, 0.2));
+    border-color: rgba(140, 160, 255, 0.5);
+  }
+  .qrow .qi { width: 22px; flex: 0 0 auto; font-size: 10px; color: #7f8aa6; }
+  .qrow .qm { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .qrow .qm strong { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qrow .qm span { font-size: 10px; color: #8a94ad; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qrow .qt { flex: 0 0 auto; font-size: 10px; color: #7f8aa6; }
+  .qempty { color: #8a94ad; font-size: 11px; text-align: center; padding: 18px 6px; line-height: 1.7; }
+  .qnav-row { display: flex; gap: 6px; margin-top: 6px; }
+  .qnav-row .qmini-btn { flex: 1; }
+  .qmode-row { display: flex; gap: 6px; width: 82%; }
+  .qmode-row .qmini-btn { flex: 1; font-size: 10.5px; padding: 4px 4px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="bar">
+      <span class="brand">🎵 芙宁娜点歌台</span>
+      <button id="queueBtn" title="歌单">🎼</button>
+      <button id="closeBtn" title="收起">×</button>
+    </div>
+    <div class="body">
+      <div class="cover" id="cover"><span>🎵</span></div>
+      <div id="idle" class="idle">还没有在播放<br />和芙芙说"放首歌"吧～</div>
+      <div id="info">
+        <div class="title" id="title"></div>
+        <div class="artist" id="artist"></div>
+      </div>
+      <div class="seek" id="seekWrap" style="display:none;">
+        <span class="t" id="curTime">0:00</span>
+        <input type="range" id="seek" min="0" max="1" step="1" value="0" />
+        <span class="t" id="durTime">0:00</span>
+      </div>
+      <div class="controls">
+        <button class="ctrl" id="stopBtn" title="停止">■</button>
+        <button class="ctrl main" id="playBtn" title="播放/暂停">▶</button>
+        <button class="ctrl" id="nextBtn" title="随机来一首">⏭</button>
+      </div>
+      <div class="volume">
+        <span>🔊</span>
+        <input type="range" id="volume" min="0" max="100" value="100" />
+      </div>
+      <div class="qmode-row">
+        <button id="modeSingle" class="qmini-btn" title="单曲循环">🔂 单曲</button>
+        <button id="modeList" class="qmini-btn active" title="列表播放">🔁 列表</button>
+        <button id="modeShuffle" class="qmini-btn" title="随机播放">🔀 随机</button>
+      </div>
+    </div>
+    <div id="queueView" class="queue-view" style="display:none;">
+      <div class="qsource-row">
+        <button id="qSrcFurina" class="qmini-btn active">🎼 芙宁娜歌单</button>
+        <button id="qSrcMine" class="qmini-btn">📚 我的歌单</button>
+      </div>
+      <div class="qmeta-row" id="qMetaRow">
+        <span id="qRange">歌单为空</span>
+        <button id="qHome" class="qmini-btn" title="回到当前歌曲">◎ 当前</button>
+      </div>
+      <div class="qlist" id="qList"></div>
+      <div class="qlist" id="qPlaylists" style="display:none;"></div>
+      <div class="qnav-row" id="qNavRow">
+        <button id="qPrev" class="qmini-btn">◀ 上一组</button>
+        <button id="qBack" class="qmini-btn" title="返回播放器">▶ 返回</button>
+        <button id="qNext" class="qmini-btn">下一组 ▶</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      function $(id) { return document.getElementById(id); }
+
+      // 网页播放器客户端令牌：打开迷你窗即接管播放控制权
+      var TOKEN = localStorage.getItem("netease-mcp-mini-token");
+      if (!TOKEN) {
+        TOKEN = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        localStorage.setItem("netease-mcp-mini-token", TOKEN);
+      }
+      function apiFetch(url, opts) {
+        opts = opts || {};
+        opts.headers = opts.headers || {};
+        opts.headers["x-web-player-client"] = TOKEN;
+        return fetch(url, opts);
+      }
+
+      var cover = $("cover");
+      var idle = $("idle");
+      var info = $("info");
+      var titleEl = $("title");
+      var artistEl = $("artist");
+      var playBtn = $("playBtn");
+      var volume = $("volume");
+      var seek = $("seek");
+      var seekWrap = $("seekWrap");
+      var curTimeEl = $("curTime");
+      var durTimeEl = $("durTime");
+
+      var basePosition = 0;
+      var baseDuration = 0;
+      var baseAt = 0;
+      var paused = true;
+      var seeking = false;
+      var seekPausedBefore = true;
+
+      // ---- 歌单视图（前后五首 + 分页） ----
+      var queueTracks = [];
+      var queueIndex = -1;
+      var winStart = 0;
+      var followCurrent = true;
+      var viewMode = "player";
+      var queueSourceMode = "furina"; // furina=芙宁娜歌单 / mine=网易云账户歌单
+      var playMode = "list"; // single=单曲循环 / list=列表播放 / shuffle=随机播放
+      function applyPlayMode(mode) {
+        playMode = mode === "single" ? "single" : mode === "shuffle" ? "shuffle" : "list";
+        $("modeSingle").classList.toggle("active", playMode === "single");
+        $("modeList").classList.toggle("active", playMode === "list");
+        $("modeShuffle").classList.toggle("active", playMode === "shuffle");
+      }
+      function setPlayMode(mode) {
+        applyPlayMode(mode);
+        post("/api/queue/mode", { mode: mode });
+      }
+      function queueFmtSec(sec) {
+        sec = Math.max(0, Math.floor(Number(sec) || 0));
+        var m = Math.floor(sec / 60);
+        var s = sec % 60;
+        return m + ":" + (s < 10 ? "0" : "") + s;
+      }
+      function queueDuration(track) {
+        var n = Number(track && (track.durationMs != null ? track.durationMs : track.duration)) || 0;
+        return n < 1000 ? Math.round(n) : Math.round(n / 1000);
+      }
+      function escapeHtmlMini(text) {
+        return String(text || "").replace(/[&<>"']/g, function (c) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+      }
+      function clampWindow() {
+        var len = queueTracks.length;
+        if (!len) { winStart = 0; return; }
+        if (followCurrent) {
+          var center = queueIndex < 0 ? 0 : Math.min(len - 1, queueIndex);
+          winStart = Math.max(0, center - 5);
+        }
+        winStart = Math.max(0, Math.min(Math.max(0, len - 10), winStart));
+      }
+      function renderQueue() {
+        var list = $("qList");
+        var range = $("qRange");
+        var len = queueTracks.length;
+        if (!len) {
+          range.textContent = "歌单为空";
+          list.innerHTML = '<div class="qempty">还没有歌单<br />让芙芙"挑几首歌依次播放"吧～</div>';
+          $("qPrev").disabled = true;
+          $("qNext").disabled = true;
+          return;
+        }
+        clampWindow();
+        var end = Math.min(len, winStart + 10);
+        range.textContent = "第 " + (winStart + 1) + "–" + end + " 首 / 共 " + len + " 首";
+        var html = "";
+        for (var i = winStart; i < end; i += 1) {
+          var t = queueTracks[i];
+          html += '<button class="qrow' + (i === queueIndex ? " active" : "") + '" data-index="' + i + '">' +
+            '<span class="qi">' + String(i + 1).padStart(2, "0") + '</span>' +
+            '<span class="qm"><strong>' + escapeHtmlMini(t.name || "未知歌曲") + '</strong><span>' + escapeHtmlMini(t.artist || t.album || "") + '</span></span>' +
+            '<span class="qt">' + queueFmtSec(queueDuration(t)) + '</span>' +
+          '</button>';
+        }
+        list.innerHTML = html;
+        $("qPrev").disabled = winStart <= 0;
+        $("qNext").disabled = end >= len;
+      }
+      function loadQueue() {
+        return apiFetch("/api/queue")
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (!d || !d.success) return;
+            queueTracks = (d.tracks || []).slice();
+            queueIndex = Number(d.index ?? -1);
+            applyPlayMode(d.mode || "list");
+            if (viewMode === "queue") renderQueue();
+          })
+          .catch(function () {});
+      }
+      function showQueueView(show) {
+        viewMode = show ? "queue" : "player";
+        document.querySelector(".body").style.display = show ? "none" : "flex";
+        $("queueView").style.display = show ? "flex" : "none";
+        $("queueBtn").textContent = show ? "🎵" : "🎼";
+        if (show) showQueueSource(queueSourceMode);
+      }
+      function showQueueSource(mode) {
+        queueSourceMode = mode === "mine" ? "mine" : "furina";
+        $("qSrcFurina").classList.toggle("active", queueSourceMode === "furina");
+        $("qSrcMine").classList.toggle("active", queueSourceMode === "mine");
+        var mine = queueSourceMode === "mine";
+        $("qList").style.display = mine ? "none" : "flex";
+        $("qPlaylists").style.display = mine ? "flex" : "none";
+        $("qMetaRow").style.display = mine ? "none" : "flex";
+        $("qNavRow").style.display = mine ? "none" : "flex";
+        if (mine) {
+          void renderMyPlaylists();
+        } else {
+          followCurrent = true;
+          void loadQueue();
+        }
+      }
+      function renderMyPlaylists() {
+        var list = $("qPlaylists");
+        list.innerHTML = '<div class="qempty">加载歌单中…</div>';
+        return apiFetch("/api/playlists?offset=0&limit=50")
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            var playlists = (d && d.playlists) || [];
+            if (!playlists.length) {
+              list.innerHTML = '<div class="qempty">还没有网易云歌单<br />去网页版网易云创建吧～</div>';
+              return;
+            }
+            var html = "";
+            for (var i = 0; i < playlists.length; i += 1) {
+              var p = playlists[i];
+              html += '<button class="qrow" data-playlist="' + escapeHtmlMini(p.id) + '">' +
+                '<span class="qi">' + String(i + 1).padStart(2, "0") + '</span>' +
+                '<span class="qm"><strong>' + escapeHtmlMini(p.name || "未命名歌单") + '</strong><span>' + (p.trackCount != null ? p.trackCount + " 首" : "") + '</span></span>' +
+                '<span class="qt">▶</span>' +
+              '</button>';
+            }
+            list.innerHTML = html;
+          })
+          .catch(function () {
+            list.innerHTML = '<div class="qempty">歌单加载失败<br />请检查网易云登录状态</div>';
+          });
+      }
+
+      function fmt(sec) {
+        sec = Math.max(0, Math.floor(Number(sec) || 0));
+        var m = Math.floor(sec / 60);
+        var s = sec % 60;
+        return m + ":" + (s < 10 ? "0" : "") + s;
+      }
+
+      function currentPosition() {
+        if (paused) return basePosition;
+        var dur = baseDuration || basePosition;
+        return Math.min(dur, basePosition + (Date.now() - baseAt) / 1000);
+      }
+
+      function render(data) {
+        var playback = data && data.playback;
+        var status = data && data.status;
+        if (!playback || !playback.name) {
+          idle.style.display = "block";
+          info.style.display = "none";
+          seekWrap.style.display = "none";
+          cover.innerHTML = "<span>🎵</span>";
+          playBtn.textContent = "▶";
+          return;
+        }
+        idle.style.display = "none";
+        info.style.display = "flex";
+        seekWrap.style.display = "flex";
+        if (playback.coverUrl) {
+          cover.innerHTML = '<img src="' + playback.coverUrl + '" alt="" />';
+        } else {
+          cover.innerHTML = "<span>🎵</span>";
+        }
+        titleEl.textContent = playback.name;
+        artistEl.textContent = playback.artist || "";
+        if (playback.id) {
+          var foundIdx = -1;
+          for (var qi = 0; qi < queueTracks.length; qi += 1) {
+            if (String(queueTracks[qi].id) === String(playback.id)) { foundIdx = qi; break; }
+          }
+          if (foundIdx >= 0 && foundIdx !== queueIndex) {
+            queueIndex = foundIdx;
+            if (viewMode === "queue" && followCurrent) renderQueue();
+          }
+        }
+        basePosition = Number(status && status.position) || 0;
+        baseDuration = Number(status && status.duration) || 0;
+        paused = status ? Boolean(status.paused) : true;
+        baseAt = Date.now();
+        playBtn.textContent = paused ? "▶" : "⏸";
+        if (status && status.volume != null) volume.value = status.volume;
+        if (!seeking) {
+          seek.max = Math.max(1, Math.round(baseDuration));
+          seek.value = Math.min(Number(seek.max), Math.round(currentPosition()));
+        }
+        if (!baseDuration) {
+          curTimeEl.textContent = "加载中…";
+          durTimeEl.textContent = "";
+        } else {
+          curTimeEl.textContent = fmt(currentPosition());
+          durTimeEl.textContent = fmt(baseDuration);
+        }
+      }
+
+      function poll() {
+        fetch("/api/status")
+          .then(function (r) { return r.json(); })
+          .then(function (d) { render(d && d.success ? d : null); })
+          .catch(function () { render(null); });
+        void loadQueue();
+      }
+
+      function post(url, body) {
+        return apiFetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {}),
+        })
+          .then(function (r) { return r.json(); })
+          .then(function () { poll(); })
+          .catch(function () {});
+      }
+
+      playBtn.addEventListener("click", function () { post("/api/pause"); });
+      $("stopBtn").addEventListener("click", function () { post("/api/stop"); });
+      $("nextBtn").addEventListener("click", function () {
+        apiFetch("/api/queue/next", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (d && d.success && d.queue && d.queue.tracks.length === 0) {
+              // 没有芙宁娜歌单时，随机来一首
+              return post("/api/next");
+            }
+            poll();
+          })
+          .catch(function () { post("/api/next"); });
+      });
+      $("queueBtn").addEventListener("click", function () { showQueueView(viewMode !== "queue"); });
+      $("qBack").addEventListener("click", function () { showQueueView(false); });
+      $("qSrcFurina").addEventListener("click", function () { showQueueSource("furina"); });
+      $("qSrcMine").addEventListener("click", function () { showQueueSource("mine"); });
+      $("modeSingle").addEventListener("click", function () { setPlayMode("single"); });
+      $("modeList").addEventListener("click", function () { setPlayMode("list"); });
+      $("modeShuffle").addEventListener("click", function () { setPlayMode("shuffle"); });
+      $("qPlaylists").addEventListener("click", function (e) {
+        var row = e.target.closest ? e.target.closest("[data-playlist]") : null;
+        if (!row) return;
+        var id = row.dataset.playlist;
+        // 播放网易云歌单：服务器会把它写入芙宁娜歌单队列并自动连播
+        post("/api/play-playlist", { id: id });
+        showQueueSource("furina");
+      });
+      $("qHome").addEventListener("click", function () { followCurrent = true; clampWindow(); renderQueue(); });
+      $("qPrev").addEventListener("click", function () {
+        followCurrent = false;
+        winStart = Math.max(0, winStart - 6);
+        renderQueue();
+      });
+      $("qNext").addEventListener("click", function () {
+        followCurrent = false;
+        winStart = Math.min(Math.max(0, queueTracks.length - 10), winStart + 6);
+        renderQueue();
+      });
+      $("qList").addEventListener("click", function (e) {
+        var row = e.target.closest ? e.target.closest(".qrow") : null;
+        if (!row) return;
+        var idx = Number(row.dataset.index);
+        // 乐观更新：立即高亮选中的歌，不等服务器返回
+        queueIndex = idx;
+        followCurrent = true;
+        renderQueue();
+        post("/api/queue/play", { index: idx });
+        setTimeout(poll, 250); // 立即拉一次最新状态
+      });
+      volume.addEventListener("change", function () { post("/api/volume", { volume: Number(volume.value) }); });
+
+      seek.addEventListener("input", function () {
+        if (!seeking) {
+          seeking = true;
+          seekPausedBefore = paused;
+        }
+        curTimeEl.textContent = fmt(Number(seek.value) || 0);
+      });
+      seek.addEventListener("change", function () {
+        var v = Number(seek.value) || 0;
+        basePosition = v;
+        baseAt = Date.now();
+        paused = seekPausedBefore;
+        seeking = false;
+        post("/api/seek", { seconds: v });
+      });
+
+      $("closeBtn").addEventListener("click", function () {
+        if (window.electronAPI && window.electronAPI.music && window.electronAPI.music.closeMini) {
+          window.electronAPI.music.closeMini();
+        } else if (window.close) {
+          window.close();
+        }
+      });
+
+      // 本地平滑走秒：每 250ms 刷新一次时间与进度，不再一跳一跳
+      setInterval(function () {
+        if (seeking) return;
+        if (!baseDuration) return;
+        var pos = currentPosition();
+        curTimeEl.textContent = fmt(pos);
+        if (seekWrap.style.display !== "none") {
+          seek.value = Math.min(Number(seek.max) || 1, Math.round(pos));
+        }
+      }, 250);
+
+      poll();
+      setInterval(poll, 1500);
+    })();
+  </script>
+</body>
+</html>

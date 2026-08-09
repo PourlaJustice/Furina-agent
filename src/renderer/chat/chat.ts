@@ -9,6 +9,185 @@ import { extractActionSegments, parseConversationAction } from "../live2d/action
 import type { ConversationAction } from "../live2d/actions";
 import { LLM_PROVIDERS, type KnowledgeStatus, type MemoryInfo } from "../../shared/chat-types";
 
+/**
+ * ★ 设置面板唯一模板：桌宠（prefix=""）与全屏（prefix="full-"）共用同一份 HTML，
+ * 避免两套设置漂移。新增设置项只需改这里一处。
+ */
+function buildSettingsHtml(prefix: string): string {
+  return `
+  <div class="config-head">
+    <span class="config-head-title">⚙ 设置</span>
+    <button id="${prefix}config-close" class="config-close" title="关闭设置">✕</button>
+  </div>
+  <div class="config-body">
+    <div class="config-tabs">
+      <button class="config-tab active" data-config-tab="chat">💬 对话</button>
+      <button class="config-tab" data-config-tab="voice">🎙 语音</button>
+      <button class="config-tab" data-config-tab="memory">🧠 记忆</button>
+      <button class="config-tab" data-config-tab="kb">📚 知识库</button>
+      <button class="config-tab" data-config-tab="tools">⚠ 操作确认</button>
+      <button class="config-tab" data-config-tab="phone">📱 手机</button>
+    </div>
+    <div class="config-pages">
+      <div class="config-tab-page" data-config-page="chat">
+        <div class="cfg-card">
+          <div class="config-title">对话模型设置</div>
+          <div class="config-field">
+            <label>模型服务商</label>
+            <select id="${prefix}config-provider"></select>
+          </div>
+          <div class="config-field">
+            <label>API Key</label>
+            <div class="pw-row">
+              <input id="${prefix}config-apikey" type="password" placeholder="sk-..." autocomplete="off" />
+              <button type="button" class="pw-toggle" title="显示/隐藏">👁</button>
+            </div>
+          </div>
+          <div class="config-field">
+            <label>接口地址</label>
+            <input id="${prefix}config-baseurl" type="text" placeholder="https://api.deepseek.com" />
+          </div>
+          <div class="config-field">
+            <label>模型</label>
+            <input id="${prefix}config-model" type="text" placeholder="deepseek-chat" />
+          </div>
+          <div class="config-tip">在对应服务商平台创建 API Key（DeepSeek / 通义千问 / Kimi / 智谱 / OpenRouter）。Key 仅保存在本机配置文件中，不会上传。也可以不填写，改用对应服务商的环境变量。</div>
+        </div>
+      </div>
+      <div class="config-tab-page hidden" data-config-page="voice">
+        <div class="cfg-card">
+          <div class="config-title">语音朗读（MiniMax）</div>
+          <div class="config-field config-checkbox">
+            <label><input type="checkbox" id="${prefix}config-tts-enabled" /> 启用语音朗读（点击消息喇叭按钮朗读）</label>
+          </div>
+          <div class="config-field">
+            <label>MiniMax API Key</label>
+            <div class="pw-row">
+              <input id="${prefix}config-tts-apikey" type="password" placeholder="MiniMax API Key" autocomplete="off" />
+              <button type="button" class="pw-toggle" title="显示/隐藏">👁</button>
+            </div>
+          </div>
+          <div class="config-field">
+            <label>音色 ID</label>
+            <input id="${prefix}config-tts-voiceid" type="text" placeholder="如 furina" />
+          </div>
+          <div class="config-field">
+            <label>合成模型</label>
+            <select id="${prefix}config-tts-model">
+              <option value="speech-2.8-hd">speech-2.8-hd（高保真）</option>
+              <option value="speech-2.8-turbo">speech-2.8-turbo（极速）</option>
+            </select>
+          </div>
+          <div class="config-tip">先在 MiniMax 平台创建 API Key 并用 voice/minimax-furina-voice.mjs 克隆音色，把音色 ID 填到这里。Key 仅保存在本机，也可以改用环境变量 MINIMAX_API_KEY。</div>
+        </div>
+        <div class="cfg-card">
+          <div class="config-title config-sub-title">语音输入（按住 🎤 说话）</div>
+          <div class="config-field">
+            <label>阿里云百炼 API Key</label>
+            <div class="pw-row">
+              <input id="${prefix}config-asr-apikey" type="password" placeholder="sk-..." autocomplete="off" />
+              <button type="button" class="pw-toggle" title="显示/隐藏">👁</button>
+            </div>
+          </div>
+          <div class="config-field">
+            <label>识别模型</label>
+            <select id="${prefix}config-asr-model">
+              <option value="qwen-audio-3.0-asr-flash-streaming">qwen-audio-3.0-asr-flash-streaming（推荐，更准）</option>
+              <option value="paraformer-realtime-v2">paraformer-realtime-v2（经典实时）</option>
+            </select>
+          </div>
+          <div class="config-field">
+            <label>热词（逗号分隔，提升人名/专有名词识别）</label>
+            <input id="${prefix}config-asr-hotwords" type="text" placeholder="芙宁娜,枫丹,周杰伦" autocomplete="off" />
+          </div>
+          <div class="config-tip">在 bailian.console.aliyun.com 开通「实时语音识别」并创建 API Key。Key 仅保存在本机，也可以改用环境变量 DASHSCOPE_API_KEY。</div>
+        </div>
+      </div>
+      <div class="config-tab-page hidden" data-config-page="memory">
+        <div class="cfg-card">
+          <div class="config-title">记忆（芙宁娜会长期记住你）</div>
+          <div class="config-tip">芙宁娜会记住你说的名字、喜好和聊过的事，并在之后的对话中想起它们。</div>
+          <div id="${prefix}chat-memory-box" class="memory-box">
+            <div class="memory-empty">还没有记忆，和芙宁娜聊聊天试试～</div>
+          </div>
+          <button id="${prefix}chat-memory-clear" class="memory-clear-btn">清空记忆</button>
+        </div>
+      </div>
+      <div class="config-tab-page hidden" data-config-page="kb">
+        <div class="cfg-card">
+          <div class="config-title">知识库（检索回答）</div>
+          <div class="config-tip">导入 txt / md / json / csv / pdf / docx / xlsx / pptx 文件或文件夹，芙宁娜回答时自动检索其中的内容。</div>
+          <div id="${prefix}chat-kb-status" class="memory-box">初始化中…</div>
+          <div class="kb-path-row">
+            <input id="${prefix}chat-kb-path" class="kb-path-input" type="text" placeholder="输入路径，或点右侧浏览选择" />
+            <button id="${prefix}chat-kb-browse" class="kb-browse-btn">浏览…</button>
+          </div>
+          <div class="kb-buttons">
+            <button id="${prefix}chat-kb-import" class="kb-btn">导入</button>
+            <button id="${prefix}chat-kb-clear" class="memory-clear-btn">清空知识库</button>
+          </div>
+        </div>
+      </div>
+      <div class="config-tab-page hidden" data-config-page="tools">
+        <div class="cfg-card">
+          <div class="config-title">操作确认（危险操作）</div>
+          <div class="config-tip">当芙宁娜要操作文件、打开浏览器等危险操作时，会弹窗让你选择：<b>仅允许本次</b>，或<b>本次及以后默认通过</b>（同类操作以后不再询问）。</div>
+          <div id="${prefix}chat-trust-list" class="memory-box">
+            <div class="memory-empty">还没有信任任何操作，所有危险操作都会先询问你。</div>
+          </div>
+          <button id="${prefix}chat-trust-clear" class="memory-clear-btn">清除信任，恢复每次询问</button>
+        </div>
+      </div>
+      <div class="config-tab-page hidden" data-config-page="phone">
+        <div class="cfg-card">
+          <div class="config-title">手机提醒</div>
+          <div class="config-tip">提醒到点时，手机也会同步收到通知和铃声（电脑本地闹钟不受影响）。安卓推荐 ntfy：支持自定义铃声、通知一直响到手动关闭。</div>
+          <div class="config-field config-checkbox">
+            <label><input type="checkbox" id="${prefix}config-phone-enabled" /> 启用手机提醒</label>
+          </div>
+          <div class="config-field">
+            <label>推送通道</label>
+            <select id="${prefix}config-phone-channel">
+              <option value="ntfy">ntfy（推荐，安卓）</option>
+              <option value="bark">Bark（苹果）</option>
+            </select>
+          </div>
+          <div class="config-phone-group" data-phone-group="ntfy">
+            <div class="config-field">
+              <label>ntfy 主题名</label>
+              <input id="${prefix}config-phone-topic" type="text" placeholder="如 furina-reminder" autocomplete="off" />
+            </div>
+            <div class="config-field">
+              <label>ntfy 服务器（自建才需要改）</label>
+              <input id="${prefix}config-phone-server" type="text" placeholder="https://ntfy.sh" autocomplete="off" />
+            </div>
+          </div>
+          <div class="config-phone-group" data-phone-group="bark">
+            <div class="config-field">
+              <label>Bark 推送地址</label>
+              <input id="${prefix}config-phone-bark" type="text" placeholder="https://api.day.app/你的Key/" autocomplete="off" />
+            </div>
+            <div class="config-field">
+              <label>铃声名（手机 Bark 目录中的文件名，不含扩展名）</label>
+              <input id="${prefix}config-phone-sound" type="text" placeholder="如 furina，留空用默认提示音" autocomplete="off" />
+            </div>
+          </div>
+          <div class="kb-path-row">
+            <span id="${prefix}config-phone-status" class="phone-status cfg-status"></span>
+            <button id="${prefix}config-phone-test" class="kb-btn">发送测试</button>
+          </div>
+          <div class="config-tip">ntfy 用法：手机装 ntfy App（Google Play / F-Droid / GitHub）→ 订阅你填的主题名 → 提醒到点手机响通知。想用芙宁娜铃声：把 furina.mp3 加入手机系统通知音，再在 ntfy 该主题的通知设置里选中它。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="config-footer">
+    <button id="${prefix}chat-config-back">← 返回</button>
+    <button id="${prefix}chat-config-save">保存</button>
+  </div>
+`;
+}
+
 /** 聊天状态回调：面板开关变化时通知 Live2D 切换布局 */
 export interface ChatCallbacks {
   onOpenChange: (open: boolean) => void;
@@ -72,6 +251,18 @@ export class ChatPanel {
   private phoneSoundInput: HTMLInputElement;
   private phoneTestBtn: HTMLButtonElement;
   private phoneStatusEl: HTMLElement;
+  /** 已加载过表单配置的页签（避免重复请求） */
+  private loadedTabs = new Set<string>();
+  /** 有未保存修改的页签 */
+  private dirtyTabs = new Set<string>();
+  /** 各页签滚动位置记忆 */
+  private pageScrolls = new Map<string, number>();
+  /** Esc 关闭设置 */
+  private escHandler = (e: KeyboardEvent): void => {
+    if (e.key === "Escape" && !this.configView.classList.contains("hidden")) {
+      this.closeConfig();
+    }
+  };
 
   private md: MarkdownIt;
   private visible = false;
@@ -110,6 +301,8 @@ export class ChatPanel {
     this.sendBtn = el("chat-send");
     this.toggleBtn = maybe("chat-toggle");
     this.configView = el("chat-config-view");
+    // ★ 渲染唯一设置模板（桌宠/全屏共用），避免两套 HTML 漂移
+    this.configView.innerHTML = buildSettingsHtml(this.prefix);
     this.apiKeyInput = el("config-apikey");
     this.baseUrlInput = el("config-baseurl");
     this.modelInput = el("config-model");
@@ -174,12 +367,16 @@ export class ChatPanel {
       const tab = target.closest<HTMLButtonElement>(".config-tab");
       if (!tab) return;
       const name = tab.dataset.configTab ?? "";
-      console.log("[Furina] settings tab clicked:", name);
+      // 记住当前页滚动位置
+      const cur = this.configView.querySelector<HTMLElement>(".config-tab-page:not(.hidden)");
+      if (cur?.dataset.configPage) this.pageScrolls.set(cur.dataset.configPage, cur.scrollTop);
       this.configView.querySelectorAll(".config-tab").forEach((t) => t.classList.toggle("active", t === tab));
       this.configView.querySelectorAll(".config-tab-page").forEach((pg) => pg.classList.toggle("hidden", pg.dataset.configPage !== name));
-      this.configView.scrollTop = 0;
+      const page = this.configView.querySelector<HTMLElement>(`.config-tab-page[data-config-page="${name}"]`);
+      if (page) page.scrollTop = this.pageScrolls.get(name) ?? 0;
+      void this.loadTab(name);
+      this.updateSaveButton(name);
     });
-    console.log("[Furina] settings tabs:", this.configView.querySelectorAll(".config-tab").length);
   }
 
   private bindEvents(): void {
@@ -199,6 +396,24 @@ export class ChatPanel {
     this.musicBtn?.addEventListener("click", () => void window.electronAPI.music.openMini());
     this.phoneTestBtn.addEventListener("click", () => void this.testPhonePush());
     this.phoneChannelInput.addEventListener("change", () => this.syncPhoneChannelUi());
+    // 表单修改 → 标记未保存（页签角标圆点）
+    this.configView.addEventListener("input", (e) => {
+      const page = (e.target as HTMLElement).closest<HTMLElement>(".config-tab-page");
+      if (page && page.dataset.configPage) this.markDirty(page.dataset.configPage);
+    });
+    this.configView.addEventListener("change", (e) => {
+      const page = (e.target as HTMLElement).closest<HTMLElement>(".config-tab-page");
+      if (page && page.dataset.configPage) this.markDirty(page.dataset.configPage);
+    });
+    // 密码框显示/隐藏
+    this.configView.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".pw-toggle");
+      if (!btn) return;
+      const input = btn.parentElement?.querySelector<HTMLInputElement>("input");
+      if (input) input.type = input.type === "password" ? "text" : "password";
+    });
+    // Esc 关闭设置
+    document.addEventListener("keydown", this.escHandler);
     this.bindMicButton();
 
     this.sendBtn.addEventListener("click", () => void this.send());
@@ -710,39 +925,95 @@ export class ChatPanel {
   }
 
   private async openConfig(): Promise<void> {
-    const cfg = await window.electronAPI.chat.getConfig();
-    const preset = LLM_PROVIDERS.find((p) => p.id === cfg.provider) ?? LLM_PROVIDERS[0];
-    this.providerInput.value = preset.id;
-    this.apiKeyInput.value = cfg.apiKey ?? "";
-    this.baseUrlInput.value = cfg.baseUrl ?? preset.baseUrl;
-    this.modelInput.value = cfg.model ?? preset.model;
-    const tts = await window.electronAPI.tts.getConfig();
-    this.ttsEnabledInput.checked = Boolean(tts.enabled);
-    this.ttsApiKeyInput.value = tts.apiKey ?? "";
-    this.ttsVoiceIdInput.value = tts.voiceId ?? "";
-    this.ttsModelInput.value = tts.model ?? "speech-2.8-hd";
-    const asr = await window.electronAPI.asr.getConfig();
-    this.asrApiKeyInput.value = asr.apiKey ?? "";
-    this.asrModelInput.value = asr.model ?? "qwen-audio-3.0-asr-flash-streaming";
-    this.asrHotWordsInput.value = asr.hotWords ?? "";
-    const phone = await window.electronAPI.phonePush.getConfig();
-    this.phoneEnabledInput.checked = Boolean(phone.enabled);
-    this.phoneChannelInput.value = phone.channel === "bark" ? "bark" : "ntfy";
-    this.phoneTopicInput.value = phone.ntfyTopic ?? "";
-    this.phoneServerInput.value = phone.ntfyServer ?? "https://ntfy.sh";
-    this.phoneBarkInput.value = phone.barkUrl ?? "";
-    this.phoneSoundInput.value = phone.sound ?? "";
-    this.phoneStatusEl.textContent = "";
-    this.syncPhoneChannelUi();
     this.configView.classList.remove("hidden");
-    this.configView.scrollTop = 0;
-    void this.refreshMemory();
-    void this.refreshKnowledge();
-    void this.refreshTrustedTools();
+    const active = this.configView.querySelector<HTMLButtonElement>(".config-tab.active")?.dataset.configTab ?? "chat";
+    void this.loadTab(active);
+    this.updateSaveButton(active);
   }
 
   private closeConfig(): void {
+    if (this.dirtyTabs.size > 0) {
+      const ok = window.confirm("有未保存的修改，确定放弃吗？");
+      if (!ok) return;
+    }
     this.configView.classList.add("hidden");
+    this.dirtyTabs.clear();
+    this.configView.querySelectorAll(".config-tab.dirty").forEach((t) => t.classList.remove("dirty"));
+  }
+
+  /** 按页签懒加载配置 */
+  private async loadTab(name: string): Promise<void> {
+    if (name === "chat" && !this.loadedTabs.has("chat")) {
+      try {
+        const cfg = await window.electronAPI.chat.getConfig();
+        const preset = LLM_PROVIDERS.find((p) => p.id === cfg.provider) ?? LLM_PROVIDERS[0];
+        this.providerInput.value = preset.id;
+        this.apiKeyInput.value = cfg.apiKey ?? "";
+        this.baseUrlInput.value = cfg.baseUrl ?? preset.baseUrl;
+        this.modelInput.value = cfg.model ?? preset.model;
+        this.loadedTabs.add("chat");
+      } catch { /* 忽略加载失败 */ }
+    }
+    if (name === "voice" && !this.loadedTabs.has("voice")) {
+      try {
+        const tts = await window.electronAPI.tts.getConfig();
+        this.ttsEnabledInput.checked = Boolean(tts.enabled);
+        this.ttsApiKeyInput.value = tts.apiKey ?? "";
+        this.ttsVoiceIdInput.value = tts.voiceId ?? "";
+        this.ttsModelInput.value = tts.model ?? "speech-2.8-hd";
+        const asr = await window.electronAPI.asr.getConfig();
+        this.asrApiKeyInput.value = asr.apiKey ?? "";
+        this.asrModelInput.value = asr.model ?? "qwen-audio-3.0-asr-flash-streaming";
+        this.asrHotWordsInput.value = asr.hotWords ?? "";
+        this.loadedTabs.add("voice");
+      } catch { /* 忽略加载失败 */ }
+    }
+    if (name === "phone" && !this.loadedTabs.has("phone")) {
+      try {
+        const phone = await window.electronAPI.phonePush.getConfig();
+        this.phoneEnabledInput.checked = Boolean(phone.enabled);
+        this.phoneChannelInput.value = phone.channel === "bark" ? "bark" : "ntfy";
+        this.phoneTopicInput.value = phone.ntfyTopic ?? "";
+        this.phoneServerInput.value = phone.ntfyServer ?? "https://ntfy.sh";
+        this.phoneBarkInput.value = phone.barkUrl ?? "";
+        this.phoneSoundInput.value = phone.sound ?? "";
+        this.phoneStatusEl.textContent = "";
+        this.loadedTabs.add("phone");
+      } catch { /* 忽略加载失败 */ }
+    }
+    if (name === "memory") void this.refreshMemory();
+    if (name === "kb") void this.refreshKnowledge();
+    if (name === "tools") void this.refreshTrustedTools();
+    this.syncPhoneChannelUi();
+  }
+
+  /** 标记某页签有未保存修改 */
+  private markDirty(name: string): void {
+    this.dirtyTabs.add(name);
+    this.configView.querySelector<HTMLButtonElement>(`.config-tab[data-config-tab="${name}"]`)?.classList.add("dirty");
+  }
+
+  /** 清除某页签的未保存标记 */
+  private clearDirty(name: string): void {
+    this.dirtyTabs.delete(name);
+    this.configView.querySelector<HTMLButtonElement>(`.config-tab[data-config-tab="${name}"]`)?.classList.remove("dirty");
+  }
+
+  /** 记忆/知识库/操作确认页无需保存按钮 */
+  private updateSaveButton(name: string): void {
+    const btn = document.getElementById(this.prefix + "chat-config-save") as HTMLButtonElement | null;
+    if (!btn) return;
+    btn.disabled = name === "memory" || name === "kb" || name === "tools";
+  }
+
+  /** 设置面板内轻提示 */
+  private showToast(msg: string, ok = true): void {
+    this.configView.querySelector(".cfg-toast")?.remove();
+    const t = document.createElement("div");
+    t.className = "cfg-toast" + (ok ? "" : " fail");
+    t.textContent = msg;
+    this.configView.appendChild(t);
+    window.setTimeout(() => t.remove(), 1800);
   }
 
   // ================= 记忆查看与清空 =================
@@ -895,40 +1166,49 @@ export class ChatPanel {
     this.showHint("知识库已清空。");
   }
 
+  /** 保存当前页签的配置 */
   private async saveConfig(): Promise<void> {
-    const preset = LLM_PROVIDERS.find((p) => p.id === this.providerInput.value) ?? LLM_PROVIDERS[0];
-    await window.electronAPI.chat.setConfig({
-      provider: preset.id,
-      apiKey: this.apiKeyInput.value.trim(),
-      baseUrl: this.baseUrlInput.value.trim() || preset.baseUrl || "https://api.deepseek.com",
-      model: this.modelInput.value.trim() || preset.model || "deepseek-chat",
-    });
-    this.ttsEnabled = this.ttsEnabledInput.checked;
-    await window.electronAPI.tts.setConfig({
-      enabled: this.ttsEnabled,
-      apiKey: this.ttsApiKeyInput.value.trim(),
-      voiceId: this.ttsVoiceIdInput.value.trim(),
-      model: this.ttsModelInput.value === "speech-2.8-turbo" ? "speech-2.8-turbo" : "speech-2.8-hd",
-    });
-    await window.electronAPI.asr.setConfig({
-      apiKey: this.asrApiKeyInput.value.trim(),
-      model: this.asrModelInput.value === "paraformer-realtime-v2" ? "paraformer-realtime-v2" : "qwen-audio-3.0-asr-flash-streaming",
-      hotWords: this.asrHotWordsInput.value.trim(),
-    });
-    await window.electronAPI.phonePush.setConfig({
-      enabled: this.phoneEnabledInput.checked,
-      channel: this.phoneChannelInput.value === "bark" ? "bark" : "ntfy",
-      ntfyTopic: this.phoneTopicInput.value.trim(),
-      ntfyServer: this.phoneServerInput.value.trim() || "https://ntfy.sh",
-      barkUrl: this.phoneBarkInput.value.trim(),
-      sound: this.phoneSoundInput.value.trim(),
-    });
-    this.closeConfig();
-    this.showHint(
-      this.ttsEnabled
-        ? "设置已保存 ✓ 点消息上的 🔊 按钮即可让芙宁娜开口朗读"
-        : "设置已保存 ✓ 现在可以和芙宁娜聊天了。",
-    );
+    const active = this.configView.querySelector<HTMLButtonElement>(".config-tab.active")?.dataset.configTab ?? "chat";
+    try {
+      if (active === "chat") {
+        const preset = LLM_PROVIDERS.find((p) => p.id === this.providerInput.value) ?? LLM_PROVIDERS[0];
+        await window.electronAPI.chat.setConfig({
+          provider: preset.id,
+          apiKey: this.apiKeyInput.value.trim(),
+          baseUrl: this.baseUrlInput.value.trim() || preset.baseUrl || "https://api.deepseek.com",
+          model: this.modelInput.value.trim() || preset.model || "deepseek-chat",
+        });
+      } else if (active === "voice") {
+        this.ttsEnabled = this.ttsEnabledInput.checked;
+        await window.electronAPI.tts.setConfig({
+          enabled: this.ttsEnabled,
+          apiKey: this.ttsApiKeyInput.value.trim(),
+          voiceId: this.ttsVoiceIdInput.value.trim(),
+          model: this.ttsModelInput.value === "speech-2.8-turbo" ? "speech-2.8-turbo" : "speech-2.8-hd",
+        });
+        await window.electronAPI.asr.setConfig({
+          apiKey: this.asrApiKeyInput.value.trim(),
+          model: this.asrModelInput.value === "paraformer-realtime-v2" ? "paraformer-realtime-v2" : "qwen-audio-3.0-asr-flash-streaming",
+          hotWords: this.asrHotWordsInput.value.trim(),
+        });
+      } else if (active === "phone") {
+        await window.electronAPI.phonePush.setConfig({
+          enabled: this.phoneEnabledInput.checked,
+          channel: this.phoneChannelInput.value === "bark" ? "bark" : "ntfy",
+          ntfyTopic: this.phoneTopicInput.value.trim(),
+          ntfyServer: this.phoneServerInput.value.trim() || "https://ntfy.sh",
+          barkUrl: this.phoneBarkInput.value.trim(),
+          sound: this.phoneSoundInput.value.trim(),
+        });
+      } else {
+        this.showToast("该页无需保存");
+        return;
+      }
+      this.clearDirty(active);
+      this.showToast("已保存 ✓");
+    } catch (err) {
+      this.showToast("保存失败：" + (err instanceof Error ? err.message : String(err)), false);
+    }
   }
 
   /** 根据推送通道切换显示 ntfy / Bark 配置组 */
@@ -942,18 +1222,22 @@ export class ChatPanel {
   /** 发送一条测试手机推送，验证配置 */
   private async testPhonePush(): Promise<void> {
     this.phoneTestBtn.disabled = true;
+    this.phoneStatusEl.className = "phone-status cfg-status";
     this.phoneStatusEl.textContent = "发送中…";
     try {
       const res = await window.electronAPI.phonePush.test();
       this.phoneStatusEl.textContent = res.ok ? "已发送 ✓ 手机收到即配置成功" : "失败：" + (res.reason ?? "未知错误");
+      this.phoneStatusEl.classList.add(res.ok ? "ok" : "fail");
     } catch (err) {
       this.phoneStatusEl.textContent = "失败：" + (err instanceof Error ? err.message : String(err));
+      this.phoneStatusEl.classList.add("fail");
     } finally {
       this.phoneTestBtn.disabled = false;
     }
   }
 
   destroy(): void {
+    document.removeEventListener("keydown", this.escHandler);
     this.stopSpeech();
     // 清理录音与会话（窗口关闭时避免残留）
     if (this.asrSessionId) void window.electronAPI.asr.cancel(this.asrSessionId);
