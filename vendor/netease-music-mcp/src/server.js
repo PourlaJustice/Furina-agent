@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -25,9 +26,18 @@ let activeWebClientToken = null;
 let activeWebClientSeenAt = 0;
 
 const appData = process.env.APPDATA ?? "";
-const neteaseCliScript = path.join(appData, "npm", "node_modules", "neteasecli", "dist", "index.js");
-const neteaseCliClientModule = path.join(appData, "npm", "node_modules", "neteasecli", "dist", "api", "client.js");
-const neteaseCliTrackModule = path.join(appData, "npm", "node_modules", "neteasecli", "dist", "api", "track.js");
+// ★ 优先使用项目内置的 neteasecli（新用户无需安装），没有时回退全局安装
+const bundledCli = path.join(rootDir, "..", "neteasecli", "dist", "index.js");
+const hasBundledCli = existsSync(bundledCli);
+const neteaseCliScript = hasBundledCli
+  ? bundledCli
+  : path.join(appData, "npm", "node_modules", "neteasecli", "dist", "index.js");
+const neteaseCliClientModule = hasBundledCli
+  ? path.join(rootDir, "..", "neteasecli", "dist", "api", "client.js")
+  : path.join(appData, "npm", "node_modules", "neteasecli", "dist", "api", "client.js");
+const neteaseCliTrackModule = hasBundledCli
+  ? path.join(rootDir, "..", "neteasecli", "dist", "api", "track.js")
+  : path.join(appData, "npm", "node_modules", "neteasecli", "dist", "api", "track.js");
 
 const runtimeEnv = {
   ...process.env,
@@ -1236,53 +1246,53 @@ function furinaEnsureMpvMonitor() {
   tryConnect();
 }
 
-/** 歌曲真正播完（mpv EOF 事件）时按播放模式处理 */
+/** 歌曲真正播完（mpv EOF 事件）时按当前播放来源的播放模式处理 */
 async function furinaHandleTrackEnded(reason = "eof") {
   if (furinaBusy) return;
-  if (!furinaQueue.length || furinaQueueIndex < 0) return;
-  if (Date.now() - furinaLastAdvanceAt < 1500) return;
-  furinaLastAdvanceAt = Date.now();
+  const q = queueState();
+  if (!q.tracks.length || q.index < 0) return;
+  if (Date.now() - q.lastAdvanceAt < 1500) return;
+  q.lastAdvanceAt = Date.now();
+  const tag = q.mine ? "[mine-queue]" : "[furina-queue]";
   try {
-    if (furinaQueueMode === "single") {
-      const cur = furinaQueue[furinaQueueIndex];
+    if (q.mode === "single") {
+      const cur = q.tracks[q.index];
       if (!cur) return;
-      console.error(`[furina-queue] single loop -> ${cur.name}`);
+      console.error(`${tag} single loop -> ${cur.name}`);
       furinaBusy = true;
-  furinaBusySince = Date.now();
       furinaBusySince = Date.now();
       try {
         await playTrackByIdFast(cur.id, cur);
-        void furinaPrefetchQueueUrls().catch(() => {});
+        if (!q.mine) void furinaPrefetchQueueUrls().catch(() => {});
       } finally {
         furinaBusy = false;
       }
       return;
     }
-    if (furinaQueueMode === "shuffle" && furinaQueue.length > 1) {
-      let next = furinaQueueIndex;
-      while (next === furinaQueueIndex) {
-        next = Math.floor(Math.random() * furinaQueue.length);
+    if (q.mode === "shuffle" && q.tracks.length > 1) {
+      let next = q.index;
+      while (next === q.index) {
+        next = Math.floor(Math.random() * q.tracks.length);
       }
-      console.error(`[furina-queue] shuffle -> index ${next}`);
+      console.error(`${tag} shuffle -> index ${next}`);
       furinaBusy = true;
-  furinaBusySince = Date.now();
       furinaBusySince = Date.now();
       try {
-        furinaQueueIndex = next;
-        furinaCurrentId = String(furinaQueue[next].id);
-        furinaStartedAtMs = Date.now();
-        await playTrackByIdFast(furinaQueue[next].id, furinaQueue[next]);
-        void furinaPrefetchQueueUrls().catch(() => {});
+        q.index = next;
+        q.currentId = String(q.tracks[next].id);
+        q.startedAtMs = Date.now();
+        await playTrackByIdFast(q.tracks[next].id, q.tracks[next]);
+        if (!q.mine) void furinaPrefetchQueueUrls().catch(() => {});
       } finally {
         furinaBusy = false;
       }
       return;
     }
     // 列表播放：顺序切下一首
-    const result = await furinaQueueAdvance(1);
-    console.error(`[furina-queue] list next -> index ${furinaQueueIndex}${result.finished ? " (finished)" : ""}`);
+    const result = q.mine ? await mineQueueAdvance(1) : await furinaQueueAdvance(1);
+    console.error(`${tag} list next -> index ${q.index}${result.finished ? " (finished)" : ""}`);
   } catch (error) {
-    console.error(`[furina-queue] track end handling failed: ${String(error.message ?? error)}`);
+    console.error(`${tag} track end handling failed: ${String(error.message ?? error)}`);
   }
 }
 
@@ -1382,8 +1392,70 @@ let furinaStartedAtMs = 0;
 let furinaBusy = false; // 切歌进行中互斥，避免自动连播误判
 let furinaBusySince = 0; // 看门狗：切歌卡死超过 30s 自动解锁
 let furinaQueueMode = "list"; // 播放模式：single 单曲循环 / list 列表播放 / shuffle 随机播放
+// ★ 我的歌单（网易云账户歌单）独立队列：与芙宁娜临时歌单完全隔离
+let mineQueue = [];
+let mineQueueIndex = -1;
+let mineLastAdvanceAt = 0;
+let mineCurrentId = "";
+let mineStartedAtMs = 0;
+let mineQueueMode = "list";
+let currentQueueSource = "furina"; // furina=芙宁娜歌单 / mine=我的歌单（当前播放来源）
 let furinaMpvMonitor = null; // mpv EOF 事件监听
 const FURINA_QUEUE_ADVANCE_COOLDOWN = 4000;
+
+function mineQueueSnapshot() {
+  return {
+    success: true,
+    source: "我的歌单",
+    mode: mineQueueMode,
+    index: mineQueueIndex,
+    current: mineQueueIndex >= 0 && mineQueue[mineQueueIndex] ? mineQueue[mineQueueIndex] : null,
+    tracks: mineQueue,
+  };
+}
+
+/** 当前播放来源的队列状态访问器（隔离修复：自动连播/切歌按来源分发） */
+function queueState() {
+  const mine = currentQueueSource === "mine";
+  return {
+    mine,
+    label: mine ? "我的歌单" : "芙宁娜歌单",
+    get tracks() { return mine ? mineQueue : furinaQueue; },
+    get index() { return mine ? mineQueueIndex : furinaQueueIndex; },
+    set index(v) { if (mine) mineQueueIndex = v; else furinaQueueIndex = v; },
+    get mode() { return mine ? mineQueueMode : furinaQueueMode; },
+    get lastAdvanceAt() { return mine ? mineLastAdvanceAt : furinaLastAdvanceAt; },
+    set lastAdvanceAt(v) { if (mine) mineLastAdvanceAt = v; else furinaLastAdvanceAt = v; },
+    get currentId() { return mine ? mineCurrentId : furinaCurrentId; },
+    set currentId(v) { if (mine) mineCurrentId = v; else furinaCurrentId = v; },
+    get startedAtMs() { return mine ? mineStartedAtMs : furinaStartedAtMs; },
+    set startedAtMs(v) { if (mine) mineStartedAtMs = v; else furinaStartedAtMs = v; },
+  };
+}
+
+// ★ 芙宁娜歌单持久化：写入 vendor/.furina-queue.json，MCP 服务器重启后歌单仍在
+const FURINA_QUEUE_FILE = path.join(rootDir, ".furina-queue.json");
+function saveFurinaQueue() {
+  try {
+    fs.writeFileSync(FURINA_QUEUE_FILE, JSON.stringify({ tracks: furinaQueue, index: furinaQueueIndex, mode: furinaQueueMode }, null, 2), "utf-8");
+  } catch {
+    // 保存失败不影响播放
+  }
+}
+function loadFurinaQueue() {
+  try {
+    const raw = fs.readFileSync(FURINA_QUEUE_FILE, "utf-8");
+    const data = JSON.parse(raw);
+    if (Array.isArray(data.tracks)) {
+      furinaQueue = data.tracks;
+      furinaQueueIndex = Number(data.index ?? -1);
+      if (["single", "list", "shuffle"].includes(data.mode)) furinaQueueMode = data.mode;
+      console.error(`[furina-queue] restored ${furinaQueue.length} tracks from disk`);
+    }
+  } catch {
+    // 首次启动或文件损坏时忽略
+  }
+}
 
 function furinaQueueSnapshot() {
   return {
@@ -1418,6 +1490,8 @@ async function furinaQueueSet(trackIds, startIndex = 0) {
   const tracks = details.filter(Boolean);
   if (!tracks.length) throw new Error("无法解析任何歌曲，请先用 search_song 获取有效的歌曲 ID");
   furinaQueue = tracks;
+  currentQueueSource = "furina"; // 芙宁娜歌单被激活
+  saveFurinaQueue();
   void furinaPrefetchQueueUrls().catch(() => {}); // 后台预取整张歌单播放地址
   furinaBusy = true;
   furinaBusySince = Date.now();
@@ -1436,6 +1510,7 @@ async function furinaQueueSet(trackIds, startIndex = 0) {
 /** 播放歌单中指定位置的歌曲 */
 async function furinaQueuePlayAt(index) {
   if (!furinaQueue.length) throw new Error("歌单为空，请先用 queue_set 创建歌单");
+  currentQueueSource = "furina";
   furinaBusy = true;
   furinaBusySince = Date.now();
   try {
@@ -1443,6 +1518,7 @@ async function furinaQueuePlayAt(index) {
     furinaLastAdvanceAt = 0;
     furinaCurrentId = String(furinaQueue[furinaQueueIndex].id);
     furinaStartedAtMs = Date.now();
+    saveFurinaQueue();
     const state = await playTrackByIdFast(furinaQueue[furinaQueueIndex].id, furinaQueue[furinaQueueIndex]);
     void furinaPrefetchQueueUrls().catch(() => {});
     return { queue: furinaQueueSnapshot(), playback: playbackInfo(state) };
@@ -1454,6 +1530,7 @@ async function furinaQueuePlayAt(index) {
 /** 歌单切歌：direction=1 下一首，-1 上一首；播完最后一首则停止 */
 async function furinaQueueAdvance(direction = 1) {
   if (!furinaQueue.length) return { success: true, message: "歌单为空", queue: furinaQueueSnapshot() };
+  currentQueueSource = "furina";
   furinaBusy = true;
   furinaBusySince = Date.now();
   try {
@@ -1470,9 +1547,11 @@ async function furinaQueueAdvance(direction = 1) {
     } else {
       furinaQueueIndex = Math.max(0, furinaQueueIndex - 1);
     }
+    saveFurinaQueue();
     furinaLastAdvanceAt = 0;
     furinaCurrentId = String(furinaQueue[furinaQueueIndex].id);
     furinaStartedAtMs = Date.now();
+    saveFurinaQueue();
     const state = await playTrackByIdFast(furinaQueue[furinaQueueIndex].id, furinaQueue[furinaQueueIndex]);
     void furinaPrefetchQueueUrls().catch(() => {});
     return { queue: furinaQueueSnapshot(), playback: playbackInfo(state) };
@@ -1487,33 +1566,114 @@ function furinaQueueClear() {
   furinaCurrentId = "";
   furinaStartedAtMs = 0;
   furinaUrlCache.clear();
+  saveFurinaQueue();
   return furinaQueueSnapshot();
 }
 
-/** 后台自动连播：歌曲播完自动切到歌单下一首（即使网页/点歌台没打开、mpv 已退出也能继续） */
+/** 我的歌单：播放指定位置歌曲（不影响芙宁娜临时歌单） */
+async function mineQueuePlayAt(index) {
+  if (!mineQueue.length) throw new Error("我的歌单为空");
+  currentQueueSource = "mine";
+  furinaBusy = true;
+  furinaBusySince = Date.now();
+  try {
+    mineQueueIndex = Math.max(0, Math.min(mineQueue.length - 1, Number(index) || 0));
+    mineLastAdvanceAt = 0;
+    mineCurrentId = String(mineQueue[mineQueueIndex].id);
+    mineStartedAtMs = Date.now();
+    const state = await playTrackByIdFast(mineQueue[mineQueueIndex].id, mineQueue[mineQueueIndex]);
+    return { queue: mineQueueSnapshot(), playback: playbackInfo(state) };
+  } finally {
+    furinaBusy = false;
+  }
+}
+
+/** 我的歌单：切歌（direction=1 下一首，-1 上一首；播完最后一首则停止） */
+async function mineQueueAdvance(direction = 1) {
+  if (!mineQueue.length) return { success: true, message: "我的歌单为空", queue: mineQueueSnapshot() };
+  currentQueueSource = "mine";
+  furinaBusy = true;
+  furinaBusySince = Date.now();
+  try {
+    if (direction > 0) {
+      if (mineQueueIndex >= mineQueue.length - 1 || mineQueueIndex < 0) {
+        mineQueueIndex = -1;
+        mineCurrentId = "";
+        mineStartedAtMs = 0;
+        mineLastAdvanceAt = Date.now();
+        await stopPlaybackBestEffort();
+        return { success: true, finished: true, message: "歌单已播完", queue: mineQueueSnapshot() };
+      }
+      mineQueueIndex += 1;
+    } else {
+      mineQueueIndex = Math.max(0, mineQueueIndex - 1);
+    }
+    mineLastAdvanceAt = 0;
+    mineCurrentId = String(mineQueue[mineQueueIndex].id);
+    mineStartedAtMs = Date.now();
+    const state = await playTrackByIdFast(mineQueue[mineQueueIndex].id, mineQueue[mineQueueIndex]);
+    return { queue: mineQueueSnapshot(), playback: playbackInfo(state) };
+  } finally {
+    furinaBusy = false;
+  }
+}
+
+function mineQueueClear() {
+  mineQueue = [];
+  mineQueueIndex = -1;
+  mineCurrentId = "";
+  mineStartedAtMs = 0;
+  return mineQueueSnapshot();
+}
+
+/** 单曲点歌后累计进芙宁娜歌单（去重；已存在则跳到该首） */
+function furinaAppendPlayedTrack(state) {
+  if (!state?.id) return;
+  const id = String(state.id);
+  const existing = furinaQueue.findIndex((t) => String(t.id) === id);
+  if (existing >= 0) {
+    furinaQueueIndex = existing;
+  } else {
+    furinaQueue.push({
+      id,
+      name: state.name || "未知歌曲",
+      artist: state.artist || "",
+      album: state.album || "",
+      coverUrl: state.coverUrl || "",
+      durationMs: Number(state.durationMs || 0),
+      duration: normalizeQueueDuration(state.durationMs || 0),
+    });
+    furinaQueueIndex = furinaQueue.length - 1;
+  }
+  currentQueueSource = "furina"; // 单曲也归属芙宁娜歌单，播完按歌单继续
+  saveFurinaQueue();
+}
+
+/** 后台自动连播：歌曲播完自动切到当前歌单下一首（即使网页/点歌台没打开、mpv 已退出也能继续） */
 async function furinaQueueAutoAdvance() {
   if (furinaBusy) return false; // 切歌进行中，跳过本轮
-  if (!furinaQueue.length || furinaQueueIndex < 0) return false;
-  if (Date.now() - furinaLastAdvanceAt < FURINA_QUEUE_ADVANCE_COOLDOWN) return false;
+  const q = queueState();
+  if (!q.tracks.length || q.index < 0) return false;
+  if (Date.now() - q.lastAdvanceAt < FURINA_QUEUE_ADVANCE_COOLDOWN) return false;
   const state = await readState().catch(() => null);
   if (!state?.id) {
     console.error("[furina-queue] auto: no state");
     return false;
   }
   // 队列索引与当前播放不一致时先同步（例如从网页/其他入口切了歌）
-  if (String(furinaCurrentId) !== String(state.id)) {
-    const found = furinaQueue.findIndex((t) => String(t.id) === String(state.id));
+  if (String(q.currentId) !== String(state.id)) {
+    const found = q.tracks.findIndex((t) => String(t.id) === String(state.id));
     if (found < 0) return false;
-    furinaQueueIndex = found;
-    furinaCurrentId = String(state.id);
+    q.index = found;
+    q.currentId = String(state.id);
   }
-  const cur = furinaQueue[furinaQueueIndex];
+  const cur = q.tracks[q.index];
   if (!cur) return false;
   const durationMs = Number(state.durationMs || cur.durationMs || 0);
   if (!durationMs) return false; // 未知时长不自动切，避免误切
   // 用「开始时间 + 时长」判断是否已到结尾，不依赖 mpv 是否还活着
-  const startedAtMs = state.startedAt ? new Date(state.startedAt).getTime() : furinaStartedAtMs;
-  const elapsed = Date.now() - (Number.isFinite(startedAtMs) ? startedAtMs : furinaStartedAtMs);
+  const startedAtMs = state.startedAt ? new Date(state.startedAt).getTime() : q.startedAtMs;
+  const elapsed = Date.now() - (Number.isFinite(startedAtMs) ? startedAtMs : q.startedAtMs);
   if (elapsed < durationMs + 1500) {
     console.error(`[furina-queue] auto: waiting elapsed=${Math.round(elapsed)}ms dur=${Math.round(durationMs)}ms`);
     return false; // 还没到结束时间
@@ -1531,10 +1691,10 @@ async function furinaQueueAutoAdvance() {
   }
   console.error("[furina-queue] auto: triggering next");
   // 已到结尾（mpv 退出 / 位置到末尾）→ 切下一首
-  furinaLastAdvanceAt = Date.now();
+  q.lastAdvanceAt = Date.now();
   try {
-    const result = await furinaQueueAdvance(1);
-    console.error(`[furina-queue] auto next -> index ${furinaQueueIndex}${result.finished ? " (finished)" : ""}`);
+    const result = q.mine ? await mineQueueAdvance(1) : await furinaQueueAdvance(1);
+    console.error(`[furina-queue] auto next -> index ${q.index}${result.finished ? " (finished)" : ""}`);
     return true;
   } catch (error) {
     console.error(`[furina-queue] auto next failed: ${String(error.message ?? error)}`);
@@ -4367,7 +4527,8 @@ async function handleWebApi(req, res) {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/status") {
-      jsonResponse(res, 200, await getStatusFast());
+      const fast = await getStatusFast();
+      jsonResponse(res, 200, { ...fast, queueSource: currentQueueSource });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/dashboard") {
@@ -4500,6 +4661,45 @@ async function handleWebApi(req, res) {
       });
       return;
     }
+    // ★ 我的歌单：只载入曲目列表（不自动播放），用户点歌才播
+    if (req.method === "POST" && url.pathname === "/api/mine-playlist/load") {
+      if (!validateWebPlaybackClient(req)) {
+        jsonResponse(res, 409, { success: false, message: "Ignored playback request from an older web player tab" });
+        return;
+      }
+      const body = await readRequestJson(req);
+      const id = String(body.id ?? "").trim();
+      if (!id) {
+        jsonResponse(res, 400, { success: false, message: "id is required" });
+        return;
+      }
+      try {
+        const view = await getPlaylistViewData(id);
+        const tracks = (view.tracks || []).filter((t) => t?.id);
+        if (!tracks.length) {
+          jsonResponse(res, 404, { success: false, message: "歌单没有可播放的歌曲" });
+          return;
+        }
+        mineQueue = tracks.map((t) => ({
+          id: String(t.id),
+          name: t.name || "未知歌曲",
+          artist: t.artist || "",
+          album: t.album || "",
+          coverUrl: t.coverUrl || "",
+          duration: normalizeQueueDuration(t.duration),
+          durationMs: normalizeQueueDuration(t.duration),
+        }));
+        mineQueueIndex = -1; // 先不播放，等用户点歌
+        mineLastAdvanceAt = 0;
+        mineCurrentId = "";
+        mineStartedAtMs = 0;
+        currentQueueSource = "mine";
+        jsonResponse(res, 200, mineQueueSnapshot());
+      } catch (error) {
+        jsonResponse(res, 400, { success: false, message: String(error.message ?? error) });
+      }
+      return;
+    }
     if (req.method === "POST" && url.pathname === "/api/play-playlist") {
       if (!validateWebPlaybackClient(req)) {
         jsonResponse(res, 409, { success: false, message: "Ignored playback request from an older web player tab" });
@@ -4517,12 +4717,12 @@ async function handleWebApi(req, res) {
         jsonResponse(res, 404, { success: false, message: "Playlist has no playable tracks" });
         return;
       }
-      // ★ 歌单播放也写入芙宁娜歌单队列，关闭网页后仍能自动连播
+      // ★ 隔离修复：我的歌单写入独立 mineQueue，绝不覆盖芙宁娜临时歌单
       try {
         const view = await getPlaylistViewData(id);
         const tracks = (view.tracks || []).filter((t) => t?.id);
         if (tracks.length) {
-          furinaQueue = tracks.map((t) => ({
+          mineQueue = tracks.map((t) => ({
             id: String(t.id),
             name: t.name || "未知歌曲",
             artist: t.artist || "",
@@ -4531,19 +4731,28 @@ async function handleWebApi(req, res) {
             duration: normalizeQueueDuration(t.duration),
             durationMs: normalizeQueueDuration(t.duration),
           }));
-          furinaQueueIndex = 0;
-          furinaLastAdvanceAt = 0;
+          mineQueueIndex = 0;
+          mineLastAdvanceAt = 0;
+          mineCurrentId = "";
+          mineStartedAtMs = 0;
+          currentQueueSource = "mine";
         }
       } catch {
         // 取完整歌单失败不影响直接播放第一首
       }
       const state = await playTrackById(track.id, { quality: body.quality ?? "exhigh" });
-      jsonResponse(res, 200, { success: true, playlist: normalizePlaylistCard(detail, detail), selected: track, playback: playbackInfo(state), ai_context: buildStartContext(state) });
+      mineCurrentId = String(track.id);
+      mineStartedAtMs = Date.now();
+      jsonResponse(res, 200, { success: true, source: "mine", playlist: normalizePlaylistCard(detail, detail), selected: track, queue: mineQueueSnapshot(), playback: playbackInfo(state), ai_context: buildStartContext(state) });
       return;
     }
     // ---- ★ 芙宁娜歌单队列 HTTP API（点歌台查看/选择/切歌） ----
     if (req.method === "GET" && url.pathname === "/api/queue") {
       jsonResponse(res, 200, furinaQueueSnapshot());
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/mine-queue") {
+      jsonResponse(res, 200, mineQueueSnapshot());
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/queue/set") {
@@ -4565,8 +4774,10 @@ async function handleWebApi(req, res) {
         return;
       }
       const body = await readRequestJson(req);
+      // ★ 显式来源：点歌台点击的是哪个歌单就播哪个（防止“看A歌单播B歌单”）
+      const src = body.source === "mine" ? "mine" : body.source === "furina" ? "furina" : currentQueueSource;
       try {
-        jsonResponse(res, 200, await furinaQueuePlayAt(body.index));
+        jsonResponse(res, 200, await (src === "mine" ? mineQueuePlayAt(body.index) : furinaQueuePlayAt(body.index)));
       } catch (error) {
         jsonResponse(res, 400, { success: false, message: String(error.message ?? error) });
       }
@@ -4578,7 +4789,7 @@ async function handleWebApi(req, res) {
         return;
       }
       try {
-        jsonResponse(res, 200, await furinaQueueAdvance(1));
+        jsonResponse(res, 200, await (currentQueueSource === "mine" ? mineQueueAdvance(1) : furinaQueueAdvance(1)));
       } catch (error) {
         jsonResponse(res, 400, { success: false, message: String(error.message ?? error) });
       }
@@ -4590,7 +4801,7 @@ async function handleWebApi(req, res) {
         return;
       }
       try {
-        jsonResponse(res, 200, await furinaQueueAdvance(-1));
+        jsonResponse(res, 200, await (currentQueueSource === "mine" ? mineQueueAdvance(-1) : furinaQueueAdvance(-1)));
       } catch (error) {
         jsonResponse(res, 400, { success: false, message: String(error.message ?? error) });
       }
@@ -4601,7 +4812,7 @@ async function handleWebApi(req, res) {
         jsonResponse(res, 409, { success: false, message: "Ignored playback request from an older web player tab" });
         return;
       }
-      jsonResponse(res, 200, furinaQueueClear());
+      jsonResponse(res, 200, currentQueueSource === "mine" ? mineQueueClear() : furinaQueueClear());
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/queue/mode") {
@@ -4611,8 +4822,14 @@ async function handleWebApi(req, res) {
       }
       const body = await readRequestJson(req);
       const mode = ["single", "list", "shuffle"].includes(String(body.mode)) ? String(body.mode) : "list";
-      furinaQueueMode = mode;
-      jsonResponse(res, 200, furinaQueueSnapshot());
+      if (currentQueueSource === "mine") {
+        mineQueueMode = mode;
+        jsonResponse(res, 200, mineQueueSnapshot());
+      } else {
+        furinaQueueMode = mode;
+        saveFurinaQueue();
+        jsonResponse(res, 200, furinaQueueSnapshot());
+      }
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/pause") {
@@ -4889,6 +5106,7 @@ server.registerTool("play_song", {
   }
   const selected = tracks[resultIndex] ?? tracks[0];
   const state = await playTrackById(selected.id, { quality, style });
+  furinaAppendPlayedTrack(state); // 单曲点歌自动存入芙宁娜歌单（可累计）
   return textResult({
     success: true,
     selected,
@@ -4907,6 +5125,7 @@ server.registerTool("play_track", {
   },
 }, async ({ id, quality, style }) => {
   const state = await playTrackById(String(id), { quality, style });
+  furinaAppendPlayedTrack(state); // 单曲点歌自动存入芙宁娜歌单（可累计）
   return textResult({
     success: true,
     playback: playbackInfo(state),
@@ -4936,6 +5155,7 @@ server.registerTool("next_song", {
   }
   const selected = tracks[0];
   const state = await playTrackById(selected.id, { quality, style });
+  furinaAppendPlayedTrack(state); // 切歌的单曲也累计进芙宁娜歌单
   return textResult({
     success: true,
     selected,
@@ -5054,9 +5274,49 @@ server.registerTool("queue_set", {
   }
 });
 
+server.registerTool("queue_add", {
+  title: "Append tracks to Furina playlist",
+  description: "Append NetEase track IDs to the existing Furina temp playlist (dedup; does not replace). Use when the user asks to add more songs to the current playlist, e.g. '再加几首' / '把这几首也加到歌单里'. The current playing song keeps playing; use queue_play_at to jump if needed.",
+  inputSchema: {
+    trackIds: z.array(z.union([z.string(), z.number()])).min(1).describe("NetEase numeric track IDs to append, in play order."),
+  },
+}, async ({ trackIds }) => {
+  const ids = (Array.isArray(trackIds) ? trackIds : []).map(String).filter(Boolean);
+  if (!ids.length) return failResult("trackIds 不能为空");
+  const added = [];
+  for (const id of ids) {
+    if (furinaQueue.some((t) => String(t.id) === id)) continue;
+    try {
+      const d = await getTrackDetail(id);
+      const entry = {
+        id: String(id),
+        name: d.name || "未知歌曲",
+        artist: d.artist || "",
+        album: d.album || "",
+        coverUrl: d.albumPicUrl || "",
+        duration: normalizeQueueDuration(d.durationMs),
+        durationMs: d.durationMs || 0,
+      };
+      furinaQueue.push(entry);
+      added.push(entry);
+    } catch {
+      // 单首解析失败跳过
+    }
+  }
+  currentQueueSource = "furina";
+  saveFurinaQueue();
+  void furinaPrefetchQueueUrls().catch(() => {});
+  return textResult({
+    success: true,
+    added: added.length,
+    message: `已追加 ${added.length} 首到芙宁娜歌单（现有 ${furinaQueue.length} 首）`,
+    queue: furinaQueueSnapshot(),
+  });
+});
+
 server.registerTool("queue_list", {
-  title: "List Furina playlist queue",
-  description: "Return the current short-lived playlist queue: track list, current index and the current playing track. Use when the user asks to see the playlist / what is next.",
+  title: "List current playlist queue",
+  description: "Return the current active playlist queue (Furina temp playlist or your NetEase account playlist): track list, current index and the current playing track. Use when the user asks to see the playlist / what is next.",
   inputSchema: {},
 }, async () => textResult(furinaQueueSnapshot()));
 
@@ -5109,6 +5369,7 @@ server.registerTool("queue_mode", {
   },
 }, async ({ mode }) => {
   furinaQueueMode = mode;
+  saveFurinaQueue();
   return textResult(furinaQueueSnapshot());
 });
 
@@ -5128,6 +5389,7 @@ async function main() {
     await selfTest();
     return;
   }
+  loadFurinaQueue(); // 恢复上次会话的芙宁娜歌单（临时歌单持久化）
   if (process.argv.includes("--web-player")) {
     const portIndex = process.argv.indexOf("--port");
     const port = portIndex >= 0 ? Number(process.argv[portIndex + 1]) : 8765;

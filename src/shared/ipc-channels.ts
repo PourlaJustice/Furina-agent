@@ -5,6 +5,7 @@ export const IPC_CHANNELS = {
   APP_VERSION: 'app:version',
   WINDOW_MOVE_BY: 'window:move-by',
   WINDOW_OPEN_EXTERNAL: 'window:open-external',
+  WINDOW_SET_IGNORE_MOUSE: 'window:set-ignore-mouse', // 桌宠鼠标穿透：透明区不挡鼠标
   // ---- 独立全屏聊天窗口 ----
   FULL_CHAT_OPEN: 'chat:full:open',   // 桌宠 → 主进程：打开独立聊天窗口
   FULL_CHAT_CLOSE: 'chat:full:close', // 聊天窗口 → 主进程：关闭并回到桌宠
@@ -62,6 +63,9 @@ export const IPC_CHANNELS = {
   ALARM_CLOSE: 'alarm:close',     // 闹钟窗 → 主进程：关闭
   ALARM_SNOOZE: 'alarm:snooze',   // 闹钟窗 → 主进程：贪睡 5 分钟
   ALARM_GET_BGM: 'alarm:get-bgm', // 闹钟窗 → 主进程：读取提醒 BGM 素材
+  // ---- 桌宠专属设置 ----
+  PET_SETTINGS_GET: 'pet:settings:get',
+  PET_SETTINGS_SET: 'pet:settings:set',
   // ---- 手机提醒推送（Bark） ----
   PHONE_PUSH_CONFIG_GET: 'phone-push:config:get',
   PHONE_PUSH_CONFIG_SET: 'phone-push:config:set',

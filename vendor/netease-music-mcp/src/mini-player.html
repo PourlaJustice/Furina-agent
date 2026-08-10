@@ -269,6 +269,7 @@
       </div>
       <div class="qmeta-row" id="qMetaRow">
         <span id="qRange">歌单为空</span>
+        <button id="qMineList" class="qmini-btn" title="返回我的歌单列表" style="display:none;">◀ 歌单列表</button>
         <button id="qHome" class="qmini-btn" title="回到当前歌曲">◎ 当前</button>
       </div>
       <div class="qlist" id="qList"></div>
@@ -323,6 +324,7 @@
       var followCurrent = true;
       var viewMode = "player";
       var queueSourceMode = "furina"; // furina=芙宁娜歌单 / mine=网易云账户歌单
+      var mineListMode = false; // true=已选中我的歌单，显示其曲目（与芙宁娜歌单隔离）
       var playMode = "list"; // single=单曲循环 / list=列表播放 / shuffle=随机播放
       function applyPlayMode(mode) {
         playMode = mode === "single" ? "single" : mode === "shuffle" ? "shuffle" : "list";
@@ -364,14 +366,20 @@
         var len = queueTracks.length;
         if (!len) {
           range.textContent = "歌单为空";
-          list.innerHTML = '<div class="qempty">还没有歌单<br />让芙芙"挑几首歌依次播放"吧～</div>';
+          list.innerHTML = queueSourceMode === "mine"
+            ? '<div class="qempty">这个歌单还没有歌曲</div>'
+            : '<div class="qempty">还没有歌单<br />让芙芙"挑几首歌依次播放"吧～</div>';
           $("qPrev").disabled = true;
           $("qNext").disabled = true;
           return;
         }
         clampWindow();
         var end = Math.min(len, winStart + 10);
-        range.textContent = "第 " + (winStart + 1) + "–" + end + " 首 / 共 " + len + " 首";
+        if (queueSourceMode === "mine" && queueIndex < 0) {
+          range.textContent = "共 " + len + " 首 · 点击歌曲播放";
+        } else {
+          range.textContent = "第 " + (winStart + 1) + "–" + end + " 首 / 共 " + len + " 首";
+        }
         var html = "";
         for (var i = winStart; i < end; i += 1) {
           var t = queueTracks[i];
@@ -397,6 +405,18 @@
           })
           .catch(function () {});
       }
+      function loadMineQueue() {
+        return apiFetch("/api/mine-queue")
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (!d || !d.success) return;
+            queueTracks = (d.tracks || []).slice();
+            queueIndex = Number(d.index ?? -1);
+            applyPlayMode(d.mode || "list");
+            if (viewMode === "queue" && mineListMode) renderQueue();
+          })
+          .catch(function () {});
+      }
       function showQueueView(show) {
         viewMode = show ? "queue" : "player";
         document.querySelector(".body").style.display = show ? "none" : "flex";
@@ -409,13 +429,25 @@
         $("qSrcFurina").classList.toggle("active", queueSourceMode === "furina");
         $("qSrcMine").classList.toggle("active", queueSourceMode === "mine");
         var mine = queueSourceMode === "mine";
-        $("qList").style.display = mine ? "none" : "flex";
-        $("qPlaylists").style.display = mine ? "flex" : "none";
-        $("qMetaRow").style.display = mine ? "none" : "flex";
-        $("qNavRow").style.display = mine ? "none" : "flex";
+        var showFurina = !mine; // 芙宁娜歌单：显示曲目列表
+        var showMineList = mine && !mineListMode; // 我的歌单：显示歌单列表
+        var showMineTracks = mine && mineListMode; // 我的歌单：显示已选歌单的曲目
+        $("qList").style.display = (showFurina || showMineTracks) ? "flex" : "none";
+        $("qPlaylists").style.display = showMineList ? "flex" : "none";
+        $("qMetaRow").style.display = showMineList ? "none" : "flex";
+        $("qNavRow").style.display = showMineList ? "none" : "flex";
+        $("qMineList").style.display = showMineTracks ? "" : "none";
         if (mine) {
-          void renderMyPlaylists();
+          if (mineListMode) {
+            followCurrent = true;
+            $("qList").innerHTML = '<div class="qempty">加载歌单中…</div>';
+            $("qRange").textContent = "加载中…";
+            void loadMineQueue();
+          } else {
+            void renderMyPlaylists();
+          }
         } else {
+          mineListMode = false;
           followCurrent = true;
           void loadQueue();
         }
@@ -428,7 +460,7 @@
           .then(function (d) {
             var playlists = (d && d.playlists) || [];
             if (!playlists.length) {
-              list.innerHTML = '<div class="qempty">还没有网易云歌单<br />去网页版网易云创建吧～</div>';
+              list.innerHTML = '<div class="qempty">还没有网易云歌单<br />去网页版网易云创建吧～<br />没登录？先双击项目里的「配置点歌台-一键登录.bat」</div>';
               return;
             }
             var html = "";
@@ -443,7 +475,7 @@
             list.innerHTML = html;
           })
           .catch(function () {
-            list.innerHTML = '<div class="qempty">歌单加载失败<br />请检查网易云登录状态</div>';
+            list.innerHTML = '<div class="qempty">歌单加载失败<br />请先双击项目里的「配置点歌台-一键登录.bat」登录网易云</div>';
           });
       }
 
@@ -515,7 +547,8 @@
           .then(function (r) { return r.json(); })
           .then(function (d) { render(d && d.success ? d : null); })
           .catch(function () { render(null); });
-        void loadQueue();
+        if (queueSourceMode === "mine" && mineListMode) void loadMineQueue();
+        else void loadQueue();
       }
 
       function post(url, body) {
@@ -554,11 +587,56 @@
         var row = e.target.closest ? e.target.closest("[data-playlist]") : null;
         if (!row) return;
         var id = row.dataset.playlist;
-        // 播放网易云歌单：服务器会把它写入芙宁娜歌单队列并自动连播
-        post("/api/play-playlist", { id: id });
-        showQueueSource("furina");
+        // ★ 隔离修复：我的歌单进入独立队列，不会覆盖芙宁娜临时歌单
+        mineListMode = true;
+        $("qList").style.display = "flex";
+        $("qList").innerHTML = '<div class="qempty">加载歌单中…</div>';
+        $("qPlaylists").style.display = "none";
+        $("qMetaRow").style.display = "flex";
+        $("qNavRow").style.display = "flex";
+        $("qMineList").style.display = "";
+        $("qRange").textContent = "加载中…";
+        apiFetch("/api/mine-playlist/load", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: id }),
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (!d || !d.success) {
+              // 加载失败：回到歌单列表
+              mineListMode = false;
+              showQueueSource("mine");
+              return;
+            }
+            void loadMineQueue();
+            poll();
+          })
+          .catch(function () {
+            mineListMode = false;
+            showQueueSource("mine");
+          });
       });
-      $("qHome").addEventListener("click", function () { followCurrent = true; clampWindow(); renderQueue(); });
+      $("qMineList").addEventListener("click", function () {
+        // 返回我的歌单列表（芙宁娜歌单不受影响）
+        mineListMode = false;
+        showQueueSource("mine");
+      });
+      $("qHome").addEventListener("click", function () {
+        followCurrent = true;
+        fetch("/api/status")
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            var src = d && d.queueSource === "mine" ? "mine" : "furina";
+            if (src === "mine") {
+              mineListMode = true;
+              showQueueSource("mine"); // 内部会先显示“加载中”再载入我的歌单
+            } else {
+              showQueueSource("furina"); // 内部会载入芙宁娜歌单并渲染
+            }
+          })
+          .catch(function () { showQueueSource("furina"); });
+      });
       $("qPrev").addEventListener("click", function () {
         followCurrent = false;
         winStart = Math.max(0, winStart - 6);
@@ -577,7 +655,8 @@
         queueIndex = idx;
         followCurrent = true;
         renderQueue();
-        post("/api/queue/play", { index: idx });
+        // ★ 带上当前视图来源：芙宁娜歌单/我的歌单各播各的
+        post("/api/queue/play", { index: idx, source: queueSourceMode });
         setTimeout(poll, 250); // 立即拉一次最新状态
       });
       volume.addEventListener("change", function () { post("/api/volume", { volume: Number(volume.value) }); });

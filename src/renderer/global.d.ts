@@ -1,6 +1,6 @@
 export {};
 
-import type { AsrConfig, ChatConfig, KnowledgeStatus, MemoryInfo, PhonePushConfig } from "../shared/chat-types";
+import type { AsrConfig, ChatConfig, KnowledgeStatus, MemoryInfo, PetSettings, PhonePushConfig } from "../shared/chat-types";
 
 declare global {
   interface Window {
@@ -12,6 +12,7 @@ declare global {
         hide: () => void;
         quit: () => void;
         moveBy: (dx: number, dy: number) => void;
+        setIgnoreMouse: (ignore: boolean) => void;
         openExternal: (url: string) => Promise<boolean>;
       };
       chat: {
@@ -59,6 +60,10 @@ declare global {
         close: () => Promise<boolean>;
         snooze: (text: string) => Promise<boolean>;
         getBgm: () => Promise<{ base64: string; format: string } | null>;
+      };
+      petSettings: {
+        get: () => Promise<PetSettings>;
+        set: (patch: Partial<PetSettings>) => Promise<PetSettings>;
       };
       phonePush: {
         getConfig: () => Promise<PhonePushConfig>;

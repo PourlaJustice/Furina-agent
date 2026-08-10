@@ -2,6 +2,12 @@
 $ErrorActionPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
 
+# ★ 自动使用项目内置的便携版 Node：别人电脑没装 Node 也能直接运行
+$portableNode = Join-Path $root 'node-portable'
+if ((Test-Path (Join-Path $portableNode 'node.exe')) -and (Test-Path (Join-Path $portableNode 'npm.cmd'))) {
+  $env:Path = $portableNode + ';' + (Join-Path $portableNode 'node_modules\npm\bin') + ';' + $env:Path
+}
+
 # 如果桌宠已经在运行，就不重复启动
 $already = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'furina-agent' -and $_.Name -eq 'electron.exe' }
 if ($already) {
@@ -16,10 +22,10 @@ Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
 
 $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'npm run dev' -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
 
-Write-Host '正在启动桌宠，首次启动需要先编译，请稍候（最多约 2 分钟）…' -ForegroundColor Cyan
+Write-Host '正在启动桌宠，首次启动需要先编译，请稍候（最多约 3 分钟）…' -ForegroundColor Cyan
 
 # ★ 轮询等待 Electron 进程出现：首次启动要先编译（tsc + vite），10 秒往往不够
-$deadline = (Get-Date).AddSeconds(120)
+$deadline = (Get-Date).AddSeconds(180)
 $started = $false
 while ((Get-Date) -lt $deadline) {
   Start-Sleep -Seconds 3

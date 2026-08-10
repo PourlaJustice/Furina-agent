@@ -6,6 +6,7 @@
 import MarkdownIt from "markdown-it";
 import "./chat.css";
 import { extractActionSegments, parseConversationAction } from "../live2d/actions";
+import { initPetSettingsTab } from "../pet/pet-settings";
 import type { ConversationAction } from "../live2d/actions";
 import { LLM_PROVIDERS, type KnowledgeStatus, type MemoryInfo } from "../../shared/chat-types";
 
@@ -14,6 +15,39 @@ import { LLM_PROVIDERS, type KnowledgeStatus, type MemoryInfo } from "../../shar
  * 避免两套设置漂移。新增设置项只需改这里一处。
  */
 function buildSettingsHtml(prefix: string): string {
+  // 桌宠专属设置页仅桌宠模式（prefix=""）显示
+  const petTab = prefix === "" ? `<button class="config-tab" data-config-tab="pet">🐾 桌宠</button>` : "";
+  const petPage = prefix === "" ? `
+      <div class="config-tab-page hidden" data-config-page="pet">
+        <div class="cfg-card">
+          <div class="config-title">桌宠外观与行为</div>
+          <div class="config-field config-checkbox">
+            <label><input type="checkbox" id="${prefix}config-pet-autolaunch" /> 开机自动启动桌宠</label>
+          </div>
+          <div class="config-field config-checkbox">
+            <label><input type="checkbox" id="${prefix}config-pet-alwaysontop" /> 始终置顶</label>
+          </div>
+          <div class="config-field config-checkbox">
+            <label><input type="checkbox" id="${prefix}config-pet-passthrough" /> 鼠标穿透（空白区域不挡桌面点击）</label>
+          </div>
+          <div class="config-field config-checkbox">
+            <label><input type="checkbox" id="${prefix}config-pet-sound" /> 点击音效</label>
+          </div>
+          <div class="config-field">
+            <label>窗口透明度 <span id="${prefix}config-pet-opacity-val" class="cfg-value"></span>%</label>
+            <input type="range" id="${prefix}config-pet-opacity" min="30" max="100" step="5" value="100" />
+          </div>
+          <div class="config-field">
+            <label>模型大小 <span id="${prefix}config-pet-zoom-val" class="cfg-value"></span>%</label>
+            <input type="range" id="${prefix}config-pet-zoom" min="50" max="200" step="5" value="100" />
+          </div>
+          <div class="config-field">
+            <label>空闲动作频率 <span id="${prefix}config-pet-idle-val" class="cfg-value"></span>秒</label>
+            <input type="range" id="${prefix}config-pet-idle" min="10" max="120" step="5" value="35" />
+          </div>
+          <div class="config-tip">所有桌宠设置即时生效并自动保存；关闭设置面板后依然保留。模型大小与空闲频率也可以通过右键菜单快速调节。</div>
+        </div>
+      </div>` : "";
   return `
   <div class="config-head">
     <span class="config-head-title">⚙ 设置</span>
@@ -22,6 +56,7 @@ function buildSettingsHtml(prefix: string): string {
   <div class="config-body">
     <div class="config-tabs">
       <button class="config-tab active" data-config-tab="chat">💬 对话</button>
+      ${petTab}
       <button class="config-tab" data-config-tab="voice">🎙 语音</button>
       <button class="config-tab" data-config-tab="memory">🧠 记忆</button>
       <button class="config-tab" data-config-tab="kb">📚 知识库</button>
@@ -179,6 +214,7 @@ function buildSettingsHtml(prefix: string): string {
           <div class="config-tip">ntfy 用法：手机装 ntfy App（Google Play / F-Droid / GitHub）→ 订阅你填的主题名 → 提醒到点手机响通知。想用芙宁娜铃声：把 furina.mp3 加入手机系统通知音，再在 ntfy 该主题的通知设置里选中它。</div>
         </div>
       </div>
+      ${petPage}
     </div>
   </div>
   <div class="config-footer">
@@ -333,6 +369,9 @@ export class ChatPanel {
     this.phoneSoundInput = el("config-phone-sound");
     this.phoneTestBtn = el("config-phone-test");
     this.phoneStatusEl = el("config-phone-status");
+
+    // 桌宠专属设置页签（仅桌宠模式渲染并绑定）
+    if (this.prefix === "") void initPetSettingsTab("");
 
     // Markdown 渲染：关闭 html，保留链接与换行
     this.md = new MarkdownIt({ html: false, breaks: true, linkify: true });
@@ -1200,6 +1239,10 @@ export class ChatPanel {
           barkUrl: this.phoneBarkInput.value.trim(),
           sound: this.phoneSoundInput.value.trim(),
         });
+      } else if (active === "pet") {
+        this.clearDirty(active);
+        this.showToast("桌宠设置已自动保存 ✓");
+        return;
       } else {
         this.showToast("该页无需保存");
         return;

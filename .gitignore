@@ -50,3 +50,7 @@ ms-playwright/
 vendor/
 data/
 _打包临时目录/
+# 本机生成的桌宠图标与启动器（可重新生成，不入库）
+furina.ico
+furina-avatar.png
+芙宁娜桌宠.exe

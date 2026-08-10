@@ -954,6 +954,18 @@ body.mode-full #full-chat-config-view .config-tab {
 }
 .cfg-status.ok { color: #7fe0b0; }
 .cfg-status.fail { color: #ff8f9f; }
+
+/* 桌宠设置滑块与数值 */
+.config-field input[type="range"] {
+  width: 100%;
+  accent-color: #8fa3ff;
+  margin-top: 4px;
+}
+.cfg-value {
+  color: #8fa3ff;
+  font-weight: 600;
+  margin-left: 4px;
+}
 .cfg-toast {
   position: absolute;
   left: 50%;

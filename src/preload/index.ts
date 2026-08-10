@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipc-channels';
-import type { AsrConfig, ChatConfig, KnowledgeStatus, MemoryInfo, PhonePushConfig, TtsConfig, TtsSpeakResult } from '../shared/chat-types';
+import type { AsrConfig, ChatConfig, KnowledgeStatus, MemoryInfo, PetSettings, PhonePushConfig, TtsConfig, TtsSpeakResult } from '../shared/chat-types';
 
 // 通过 contextBridge 安全暴露 API 给渲染进程
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     quit: () => ipcRenderer.send('window:quit'),
     // 拖拽窗口（桌面宠物核心交互）
     moveBy: (dx: number, dy: number) => ipcRenderer.send(IPC_CHANNELS.WINDOW_MOVE_BY, dx, dy),
+    // 鼠标穿透：true = 透明区不接收鼠标（可点到桌面/其他窗口）
+    setIgnoreMouse: (ignore: boolean) => ipcRenderer.send(IPC_CHANNELS.WINDOW_SET_IGNORE_MOUSE, ignore),
     openExternal: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_EXTERNAL, url),
     // 独立全屏聊天窗口
     openFullChat: () => ipcRenderer.invoke(IPC_CHANNELS.FULL_CHAT_OPEN),
@@ -111,6 +113,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     close: () => ipcRenderer.invoke(IPC_CHANNELS.ALARM_CLOSE),
     snooze: (text: string) => ipcRenderer.invoke(IPC_CHANNELS.ALARM_SNOOZE, text),
     getBgm: () => ipcRenderer.invoke(IPC_CHANNELS.ALARM_GET_BGM) as Promise<{ base64: string; format: string } | null>,
+  },
+  // 桌宠专属设置（开机自启/置顶/穿透/透明度/模型大小/动作频率/音效）
+  petSettings: {
+    get: () => ipcRenderer.invoke(IPC_CHANNELS.PET_SETTINGS_GET) as Promise<PetSettings>,
+    set: (patch: Partial<PetSettings>) => ipcRenderer.invoke(IPC_CHANNELS.PET_SETTINGS_SET, patch) as Promise<PetSettings>,
   },
   // 手机提醒推送（Bark）
   phonePush: {

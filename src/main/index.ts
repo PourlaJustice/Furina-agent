@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from 'electron';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { IPC_CHANNELS } from '../shared/ipc-channels';
-import type { ChatMessage } from '../shared/chat-types';
+import type { ChatMessage, PetSettings } from '../shared/chat-types';
 import { loadChatConfig, resolveChatConfig, saveChatConfig, streamDeepSeek, trimHistory } from './deepseek';
 import { resolveTtsConfig, saveTtsConfig, speakWithConfig } from './tts';
 import { abortAsr, resolveAsrConfig, saveAsrConfig, sendAsrAudio, startAsr, stopAsr } from './asr';
@@ -62,6 +62,144 @@ let correctingSize = false;
 // 编译后 __dirname = dist/main/main/ → ../.. = dist/
 const ROOT = path.join(__dirname, '../..');
 
+// ---- 托盘与桌宠窗口位置记忆（阶段 A：桌宠体验优化） ----
+let petTray: Tray | null = null;
+
+function petWindowConfigPath(): string {
+  return path.join(app.getPath('userData'), 'pet-window.json');
+}
+
+function loadPetWindowPos(): { x: number; y: number } | null {
+  try {
+    const raw = fs.readFileSync(petWindowConfigPath(), 'utf-8');
+    const data = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    if (typeof data.x === 'number' && typeof data.y === 'number') return { x: data.x, y: data.y };
+  } catch {
+    // 首次启动或配置损坏时忽略
+  }
+  return null;
+}
+
+function savePetWindowPos(x: number, y: number): void {
+  try {
+    fs.mkdirSync(path.dirname(petWindowConfigPath()), { recursive: true });
+    fs.writeFileSync(petWindowConfigPath(), JSON.stringify({ x, y }, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('[Furina] failed to save pet window pos:', err);
+  }
+}
+
+/** 位置是否落在任一显示器工作区内（避免恢复到屏幕外） */
+function isPositionVisible(x: number, y: number, w: number, h: number): boolean {
+  return screen.getAllDisplays().some((d) => {
+    const a = d.workArea;
+    return x + w > a.x && x < a.x + a.width && y + h > a.y && y < a.y + a.height;
+  });
+}
+
+/** 无图标素材时的兜底圆形图标 */
+function fallbackTrayImage(): Electron.NativeImage {
+  const size = 32;
+  const buf = Buffer.alloc(size * size * 4);
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = size / 2 - 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const d = Math.hypot(x - cx + 0.5, y - cy + 0.5);
+      const idx = (y * size + x) * 4;
+      if (d <= r) {
+        const t = Math.max(0, Math.min(1, (r - d) / r));
+        buf[idx] = 150 + Math.round(80 * t); // B
+        buf[idx + 1] = 90 + Math.round(80 * t); // G
+        buf[idx + 2] = 255; // R
+        buf[idx + 3] = 255; // A
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+function togglePetWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isVisible()) mainWindow.hide();
+  else {
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
+function setupPetTray(): void {
+  if (petTray) return;
+  const shotPath = path.join(__dirname, '../../../furina-window.png');
+  let icon = nativeImage.createFromPath(shotPath);
+  if (icon.isEmpty()) icon = fallbackTrayImage();
+  petTray = new Tray(icon.resize({ width: 24, height: 24 }));
+  petTray.setToolTip('芙宁娜桌宠');
+  petTray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '显示 / 隐藏桌宠', click: () => togglePetWindow() },
+      { label: '打开全屏聊天', click: () => createFullWindow() },
+      { type: 'separator' },
+      { label: '退出', click: () => app.quit() },
+    ])
+  );
+  petTray.on('click', () => togglePetWindow());
+}
+
+// ---- 桌宠专属设置（userData/pet-settings.json） ----
+const DEFAULT_PET_SETTINGS: PetSettings = {
+  autoLaunch: false,
+  alwaysOnTop: true,
+  mousePassThrough: true,
+  opacity: 1,
+  modelZoom: 1,
+  idleFrequency: 35,
+  soundEnabled: true,
+};
+
+function petSettingsPath(): string {
+  return path.join(app.getPath('userData'), 'pet-settings.json');
+}
+
+function loadPetSettings(): PetSettings {
+  try {
+    const raw = fs.readFileSync(petSettingsPath(), 'utf-8');
+    const data = JSON.parse(raw) as Partial<PetSettings>;
+    return { ...DEFAULT_PET_SETTINGS, ...data };
+  } catch {
+    return { ...DEFAULT_PET_SETTINGS };
+  }
+}
+
+function savePetSettingsFile(patch: Partial<PetSettings>): PetSettings {
+  const merged = { ...loadPetSettings(), ...patch };
+  try {
+    fs.mkdirSync(path.dirname(petSettingsPath()), { recursive: true });
+    fs.writeFileSync(petSettingsPath(), JSON.stringify(merged, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('[Furina] failed to save pet settings:', err);
+  }
+  return merged;
+}
+
+/** 把桌宠设置应用到主窗口（开机自启/置顶/透明度） */
+function applyPetSettingsToWindow(win: BrowserWindow | null): void {
+  if (!win || win.isDestroyed()) return;
+  const s = loadPetSettings();
+  win.setAlwaysOnTop(!!s.alwaysOnTop);
+  const o = typeof s.opacity === 'number' ? Math.min(1, Math.max(0.3, s.opacity)) : 1;
+  win.setOpacity(o);
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!s.autoLaunch });
+  } catch (err) {
+    console.error('[Furina] failed to set login item:', err);
+  }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 300,
@@ -85,6 +223,27 @@ function createWindow() {
   // 必须在窗口创建后调用
   mainWindow.setBackgroundColor('#00000000');
 
+  // ★ 位置记忆：启动恢复到上次位置（屏幕外则回退默认）
+  const savedPos = loadPetWindowPos();
+  if (savedPos && isPositionVisible(savedPos.x, savedPos.y, FIXED_WIDTH, FIXED_HEIGHT)) {
+    mainWindow.setPosition(savedPos.x, savedPos.y);
+  }
+  let posSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  mainWindow.on('move', () => {
+    if (!mainWindow) return;
+    const [px, py] = mainWindow.getPosition();
+    if (posSaveTimer) clearTimeout(posSaveTimer);
+    posSaveTimer = setTimeout(() => savePetWindowPos(px, py), 400);
+  });
+  mainWindow.on('close', () => {
+    if (!mainWindow) return;
+    const [px, py] = mainWindow.getPosition();
+    savePetWindowPos(px, py);
+  });
+
+  // 应用桌宠设置（开机自启/置顶/透明度）
+  applyPetSettingsToWindow(mainWindow);
+
   // 诊断：监控窗口尺寸变化
   mainWindow.on('resize', () => {
     if (!mainWindow || correctingSize) return;
@@ -102,7 +261,7 @@ function createWindow() {
 
   // 调试：把渲染进程 console 输出写入日志，便于验证 Live2D 加载
   const logPath = path.join(__dirname, '../../../renderer-log.txt');
-  mainWindow.webContents.on('console-message', (_e, _level, message) => {
+  if (process.env.VITE_DEV) mainWindow.webContents.on('console-message', (_e, _level, message) => {
     try {
       fs.appendFileSync(logPath, `[renderer] ${new Date().toISOString()} ${message}\n`);
     } catch {
@@ -131,6 +290,21 @@ function createWindow() {
           const shotPath = path.join(__dirname, '../../../furina-window.png');
           fs.writeFileSync(shotPath, image.toPNG());
           console.log('[Furina] Screenshot saved:', shotPath);
+          // 用最新截图刷新托盘图标（截取面部区域）
+          if (petTray && !petTray.isDestroyed()) {
+            const trayImg = nativeImage.createFromPath(shotPath);
+            const sz = trayImg.getSize();
+            if (sz.width > 0 && sz.height > 0) {
+              const side = Math.min(sz.width, sz.height);
+              const face = trayImg.crop({
+                x: Math.round((sz.width - side) / 2),
+                y: Math.round(sz.height * 0.04),
+                width: side,
+                height: side,
+              });
+              petTray.setImage(face.resize({ width: 24, height: 24 }));
+            }
+          }
         }
       } catch (err) {
         console.error('[Furina] Screenshot failed:', err);
@@ -165,6 +339,13 @@ ipcMain.on(IPC_CHANNELS.WINDOW_MOVE_BY, (event, dx: number, dy: number) => {
   win.setBounds({ x: x + Math.round(dx), y: y + Math.round(dy), width: FIXED_WIDTH, height: FIXED_HEIGHT });
 });
 
+// 鼠标穿透：渲染进程根据“是否在模型上”动态切换，透明区不挡鼠标
+ipcMain.on(IPC_CHANNELS.WINDOW_SET_IGNORE_MOUSE, (event, ignore: unknown) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return;
+  win.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+});
+
 // ===== 独立全屏聊天窗口 =====
 let fullWindow: BrowserWindow | null = null;
 
@@ -192,7 +373,7 @@ function createFullWindow(): void {
   fullWindow.setMenuBarVisibility(false);
   // 全屏窗口的渲染日志也写入 renderer-log.txt（此前未记录，导致排查不到）
   const fullLogPath = path.join(__dirname, '../../../renderer-log.txt');
-  fullWindow.webContents.on('console-message', (_e, _level, message) => {
+  if (process.env.VITE_DEV) fullWindow.webContents.on('console-message', (_e, _level, message) => {
     try {
       fs.appendFileSync(fullLogPath, `[full-renderer] ${new Date().toISOString()} ${message}\n`);
     } catch {
@@ -298,7 +479,7 @@ const FURINA_SYSTEM_PROMPT = `你是芙宁娜·德·枫丹，来自《原神》�
 
 ## 可用工具（重要）
 11. 你有很多真实可用的工具。当用户要求播放音乐、点歌、听歌、放歌、切歌、暂停、继续、停止、调整音量、搜索歌曲、查看歌词或歌单时，必须调用 netease-music 音乐工具（netease-music__play_song / netease-music__search_song / netease-music__pause / netease-music__resume / netease-music__next_song / netease-music__get_listening_context / netease-music__open_web_player 等）。第一次播放前先调用 netease-music__open_web_player，并把返回的本地播放器地址告诉用户；播放成功后调用 netease-music__get_listening_context，把正在播放的歌名、歌手和当前歌词自然地讲给用户。工具会完成实际操作，你负责配合演出和转述。 点歌必须真实执行：用户要求播放/切歌/搜索歌曲时，必须先调用工具并等它成功，再回复；没有真正播放就不要说"已经在放了"。搜索关键词要具体，用"歌名 + 歌手"（例如用户说"2024英雄联盟全球总决赛主题曲"，先确定歌名是 Heavy Is The Crown，再用 "Heavy Is The Crown Linkin Park" 搜索播放）。如果搜到的第一首明显不是用户要的歌，继续挑选最匹配的，或明确告诉用户找到的是哪首、是否继续。
-16. 当用户要求「挑 N 首歌依次播放」「列一个歌单」「歌单播放」「多首连播」时：先用 netease-music__search_song 逐首搜索并挑选歌曲（搜索词尽量用「歌名 歌手」），收集它们的歌曲 ID，然后调用 netease-music__queue_set 一次性创建短时效歌单并开始播放（参数 trackIds 传按播放顺序排列的 ID 数组）。创建成功后把歌单清单讲给用户。之后可调用 netease-music__queue_list 查看当前歌单、netease-music__queue_play_at 播放歌单中指定位置的歌曲、netease-music__queue_next / netease-music__queue_prev 切换、netease-music__queue_clear 清空歌单。歌曲播完系统会自动接着播放下一首（即使点歌台窗口关闭也会续播），不需要用户手动切歌。播放模式可调用 netease-music__queue_mode 设置：list 列表播放（顺序播放，播完停止）、single 单曲循环、shuffle 随机播放；用户要求“单曲循环/随机播放/列表播放”时调用它。
+16. 当用户要求「挑 N 首歌依次播放」「列一个歌单」「歌单播放」「多首连播」时：先用 netease-music__search_song 逐首搜索并挑选歌曲（搜索词尽量用「歌名 歌手」），收集它们的歌曲 ID，然后调用 netease-music__queue_set 一次性创建短时效歌单并开始播放（参数 trackIds 传按播放顺序排列的 ID 数组）。创建成功后把歌单清单讲给用户。之后可调用 netease-music__queue_list 查看当前歌单、netease-music__queue_play_at 播放歌单中指定位置的歌曲、netease-music__queue_next / netease-music__queue_prev 切换、netease-music__queue_clear 清空歌单。歌曲播完系统会自动接着播放下一首（即使点歌台窗口关闭也会续播），不需要用户手动切歌。播放模式可调用 netease-music__queue_mode 设置：list 列表播放（顺序播放，播完停止）、single 单曲循环、shuffle 随机播放；用户要求“单曲循环/随机播放/列表播放”时调用它。特别注意：用户直接粘贴或输入一组歌名（例如「把这首歌单存起来」「帮我做个歌单」）时，同样必须先逐首调用 netease-music__search_song 搜索，再调用 netease-music__queue_set 创建「芙宁娜歌单」；创建成功后明确告诉用户：歌单已存入点歌台的「芙宁娜歌单」页（不会写入网易云账号），可在点歌台查看、切歌、换播放模式。单曲点歌（netease-music__play_song）也会自动累计进「芙宁娜歌单」；用户要求「再加几首/追加到歌单」时用 netease-music__queue_add 追加（只追加不替换）。
 12. 当用户要求打开网页、搜索资料、查询天气、查看或整理文件、截图、设置待办提醒时，同样调用对应的内置工具或 MCP 工具，而不是说自己做不到。
 13. 你还有一个 SQLite 数据库工具（sqlite__query / sqlite__schema / sqlite__table_info / sqlite__explain / sqlite__list_databases）。数据库文件是项目里的 data/furina.db，已有三张表：chat_messages（聊天记录）、chat_sessions（会话）、agent_stats（统计）。用户要保存或查询聊天记录、做统计、让你记住数据时，就用这些工具：查询时调用 sqlite__query，参数 {db:"data/furina.db", sql:"SELECT ..."}；要写入（INSERT/UPDATE/DELETE）时，除了 db 和 sql，还必须传 readonly:false；不确定表结构时先调用 sqlite__schema 查看。
 14. 当用户询问天气、空气质量、天气预报、生活指数（穿衣/运动/洗车/紫外线等）或天气预警时，调用和风天气工具（qweather__get-weather-now 实时天气、qweather__get-weather-forecast 预报（days 可选 3d/7d/10d/15d/30d）、qweather__get-air-quality 空气质量、qweather__get-weather-indices 生活指数（type 3 为穿衣指数）、qweather__get-weather-warning 天气预警），城市用中文名传 cityName（例如"北京"）。这些工具无需用户确认，直接调用并把结果自然转述；查询失败就如实说暂时查不到。
@@ -711,6 +892,24 @@ function openPetMenuWindow(x: number, y: number): void {
   });
 }
 
+function registerPetSettingsIpc(): void {
+  ipcMain.handle(IPC_CHANNELS.PET_SETTINGS_GET, () => loadPetSettings());
+  ipcMain.handle(IPC_CHANNELS.PET_SETTINGS_SET, (_event, patch: unknown) => {
+    const safe = (patch ?? {}) as Record<string, unknown>;
+    const clean: Partial<PetSettings> = {};
+    if (typeof safe.autoLaunch === 'boolean') clean.autoLaunch = safe.autoLaunch;
+    if (typeof safe.alwaysOnTop === 'boolean') clean.alwaysOnTop = safe.alwaysOnTop;
+    if (typeof safe.mousePassThrough === 'boolean') clean.mousePassThrough = safe.mousePassThrough;
+    if (typeof safe.soundEnabled === 'boolean') clean.soundEnabled = safe.soundEnabled;
+    if (typeof safe.opacity === 'number' && Number.isFinite(safe.opacity)) clean.opacity = Math.min(1, Math.max(0.3, safe.opacity));
+    if (typeof safe.modelZoom === 'number' && Number.isFinite(safe.modelZoom)) clean.modelZoom = Math.min(2, Math.max(0.5, safe.modelZoom));
+    if (typeof safe.idleFrequency === 'number' && Number.isFinite(safe.idleFrequency)) clean.idleFrequency = Math.min(240, Math.max(8, safe.idleFrequency));
+    const s = savePetSettingsFile(clean);
+    applyPetSettingsToWindow(mainWindow);
+    return s;
+  });
+}
+
 function registerPetMenuIpc(): void {
   ipcMain.handle(IPC_CHANNELS.PET_MENU_OPEN, (_event, payload: { x?: unknown; y?: unknown }) => {
     const x = typeof payload?.x === 'number' ? Math.round(payload.x) : 0;
@@ -728,7 +927,16 @@ function registerPetMenuIpc(): void {
       app.quit();
       return;
     }
-    // 其余命令（expr:/motion:/chat/settings/music）转发给桌宠窗口渲染进程执行
+    // 隐藏到托盘 / 全屏聊天 直接在主进程处理
+    if (cmd === 'hide') {
+      mainWindow?.hide();
+      return;
+    }
+    if (cmd === 'full') {
+      createFullWindow();
+      return;
+    }
+    // 其余命令（expr:/motion:/chat/settings/music/zoom-in/zoom-out）转发给桌宠窗口渲染进程执行
     mainWindow?.webContents.send(IPC_CHANNELS.PET_MENU_EVENT, cmd);
   });
   // 兼容旧入口：window:quit
@@ -736,6 +944,7 @@ function registerPetMenuIpc(): void {
 }
 
 registerPetMenuIpc();
+registerPetSettingsIpc();
 registerMusicMiniIpc();
 registerMemoryIpc();
 registerKnowledgeIpc();
@@ -790,7 +999,7 @@ function openAlarmWindow(text: string, dueAt: number): void {
     if (alarmWindow === win) alarmWindow = null;
   });
   // 闹钟渲染进程日志（与主窗口一致，便于排查）
-  win.webContents.on('console-message', (_e, _level, message) => {
+  if (process.env.VITE_DEV) win.webContents.on('console-message', (_e, _level, message) => {
     try {
       fs.appendFileSync(path.join(__dirname, '../../../renderer-log.txt'), `[alarm-renderer] ${new Date().toISOString()} ${message}\n`);
     } catch {
@@ -852,8 +1061,25 @@ function registerPhonePushIpc(): void {
 
 registerPhonePushIpc();
 
+// 单实例锁：托盘常驻后台时防止重复启动多个桌宠
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 app.whenReady().then(() => {
   // 允许渲染进程使用麦克风（语音输入）
+  if (!gotSingleInstanceLock) {
+    app.quit();
+    return;
+  }
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(permission === 'media');
   });
@@ -874,6 +1100,7 @@ app.whenReady().then(() => {
   });
   void initMcp(); // MCP 外部工具服务器（阶段 8） // 恢复待办与提醒
   createWindow();
+  setupPetTray(); // 托盘图标：显示/隐藏、全屏聊天、退出
   void initKnowledgeBase(); // 启动时后台建立知识库索引
   void initLangChainEmbeddings(); // 路线 B：LangChain 原生本地嵌入
   app.on('activate', () => {
@@ -887,5 +1114,6 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  // 托盘常驻后台：窗口全关时保持运行，退出走托盘菜单
+  if (!petTray && process.platform !== 'darwin') app.quit();
 });

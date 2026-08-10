@@ -100,6 +100,24 @@ export interface AsrConfig {
   hotWords?: string;
 }
 
+/** 桌宠专属设置（保存于 userData/pet-settings.json） */
+export interface PetSettings {
+  /** 开机自动启动桌宠 */
+  autoLaunch: boolean;
+  /** 窗口始终置顶 */
+  alwaysOnTop: boolean;
+  /** 鼠标穿透：透明区不挡桌面点击（仅桌宠模式生效） */
+  mousePassThrough: boolean;
+  /** 窗口透明度 0.3 ~ 1 */
+  opacity: number;
+  /** 模型缩放 0.5 ~ 2 */
+  modelZoom: number;
+  /** 空闲动作间隔（秒）10 ~ 240 */
+  idleFrequency: number;
+  /** 点击模型音效开关 */
+  soundEnabled: boolean;
+}
+
 /** 手机提醒推送配置（ntfy / Bark） */
 export interface PhonePushConfig {
   /** 是否启用手机提醒 */

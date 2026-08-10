@@ -19,6 +19,11 @@ function sleep(ms: number): Promise<void> {
  * 负责：创建 PixiJS 透明画布、加载 Cubism 模型、自适应缩放、
  *       点击/双击/拖拽交互、视线跟随、空闲动作、口型同步、表情切换
  */
+export interface Live2DManagerCallbacks {
+  /** 单击/双击模型时触发（用于点击音效等轻反馈） */
+  onTap?: () => void;
+}
+
 export class Live2DManager {
   private app: PIXI.Application | null = null;
   private model: Live2DModel | null = null;
@@ -31,6 +36,11 @@ export class Live2DManager {
   private chatMode = false;
   /** 桌宠窗口是否启用“从鞋子一半向上显示”布局 */
   private halfShoeMode = false;
+  /** 桌宠模式模型缩放（设置面板/右键菜单调节，默认 100%） */
+  private petScale = 1;
+  /** 空闲行为调度间隔（毫秒），随设置动态变化 */
+  private idleMinMs = 25000;
+  private idleMaxMs = 45000;
   private speakingTimer: ReturnType<typeof setInterval> | null = null;
   private baseBounds: PIXI.Rectangle | null = null;
   /** 手势动画结束时间（期间暂停头部鼠标跟随，避免互相覆盖） */
@@ -55,6 +65,8 @@ export class Live2DManager {
     private height: number,
     /** 是否启用宠物互动（单击/悬停/随机动作/右键菜单回调）。全屏聊天模式传 false */
     private petInteractions = true,
+    /** 外部回调（点击音效等） */
+    private callbacks: Live2DManagerCallbacks = {},
   ) {}
 
   async init(modelPath: string): Promise<void> {
@@ -429,6 +441,7 @@ export class Live2DManager {
     if (!this.model || !this.petInteractions) return;
 
     this.model.on("pointertap", () => {
+      this.callbacks.onTap?.();
       const now = Date.now();
       if (now - this.lastTapAt < 350) {
         // 双击 → 随机表情
@@ -449,18 +462,52 @@ export class Live2DManager {
     });
   }
 
-  /** 空闲随机动作：每 25~45 秒播放一个动作，避免角色呆住（仅桌宠模式） */
+  /**
+   * 自主动作调度（阶段 B）：行为状态机式空闲行为
+   * - 固定冷却间隔内保持安静待机，不打扰对话/动作
+   * - 到点后按概率播放动作或表情，其余概率继续安静待机
+   */
   private setupIdleMotions(): void {
     if (!this.petInteractions) return;
     const schedule = () => {
+      const delay = this.idleMinMs + Math.random() * (this.idleMaxMs - this.idleMinMs);
       this.idleTimer = setTimeout(() => {
-        if (Math.random() < 0.7) {
-          this.playMotion(randomOf(MOTION_NAMES));
+        // 说话或正在播动作时不打扰，跳过本轮行为
+        if (!this.speakingTimer && !this.actionPlaying) {
+          const roll = Math.random();
+          if (roll < 0.5) {
+            this.playMotion(randomOf(MOTION_NAMES));
+          } else if (roll < 0.65) {
+            this.playMenuExpression(randomOf(EXPRESSION_NAMES));
+          }
+          // 其余概率保持安静待机
         }
         schedule();
-      }, 25000 + Math.random() * 20000);
+      }, delay);
     };
     schedule();
+  }
+
+  /** 桌宠模型缩放（0.5 ~ 2），设置面板/右键菜单调节 */
+  setPetScale(factor: number): void {
+    this.petScale = Math.min(2, Math.max(0.5, factor));
+    if (!this.chatMode && this.halfShoeMode) this.setHalfShoe();
+  }
+
+  getPetScale(): number {
+    return this.petScale;
+  }
+
+  /** 空闲动作间隔（秒），设置面板/菜单调节后立即重启调度 */
+  setIdleFrequency(seconds: number): void {
+    const s = Math.min(240, Math.max(8, seconds));
+    this.idleMinMs = s * 700;
+    this.idleMaxMs = s * 1300;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    if (this.petInteractions) this.setupIdleMotions();
   }
 
   /**
@@ -533,7 +580,7 @@ export class Live2DManager {
     if (!this.model) return;
     const base = this.baseBounds ?? this.model.getLocalBounds();
     if (base.width <= 0 || base.height <= 0) return;
-    const s = Math.min(this.width / base.width, this.height / base.height) * 0.98;
+    const s = Math.min(this.width / base.width, this.height / base.height) * 0.98 * this.petScale;
     this.model.scale.set(s);
     this.model.x = (this.width - base.width * s) / 2 - base.x * s;
     // 底部：脚底伸到窗口下方约 6% 处（鞋子的下半部分被裁切）
@@ -594,6 +641,22 @@ export class Live2DManager {
   /**
    * 调整渲染区域尺寸（全屏聊天时固定模型画布尺寸，保持模型大小不变）
    */
+  /**
+   * 鼠标穿透辅助：判断画布坐标是否落在模型所在区域。
+   * true = 该点应保持可点击（模型区域），false = 透明区应穿透。
+   */
+  isPointOnModel(canvasX: number, canvasY: number): boolean {
+    if (!this.model) return false;
+    const bounds = this.model.getBounds();
+    // 收 6px 边距，减少模型边缘空白区可点
+    return (
+      canvasX >= bounds.x + 6 &&
+      canvasX <= bounds.x + bounds.width - 6 &&
+      canvasY >= bounds.y + 6 &&
+      canvasY <= bounds.y + bounds.height - 6
+    );
+  }
+
   resize(width: number, height: number): void {
     this.width = width;
     this.height = height;
