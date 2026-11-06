@@ -14,7 +14,8 @@ declare global {
 }
 
 const fullMode = new URLSearchParams(location.search).get("mode") === "full";
-const modelPath = "/models/furina/" + encodeURIComponent("芙宁娜.model3.json");
+// 同时支持开发服务器与日常启动的file页面。
+const modelPath = new URL("models/furina/" + encodeURIComponent("芙宁娜.model3.json"), document.baseURI).href;
 
 async function initManager(
   canvas: HTMLCanvasElement,

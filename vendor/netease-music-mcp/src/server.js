@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -875,6 +875,22 @@ async function getStatusFast() {
 }
 
 
+/** Verify real audio playback started: neteasecli may report "playing" with no sound. */
+async function furinaVerifyPlaybackStarted(timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const fast = await getStatusFast().catch(() => null);
+    const status = fast?.status;
+    if (status && (status.playing || Number(status.duration) > 0)) return true;
+    if (status && status.message !== "Not playing") {
+      await delay(400); // mpv is alive but still buffering
+      continue;
+    }
+    await delay(300);
+  }
+  return false;
+}
+
 function statusLooksEnded(statusData, fallbackDurationMs = 0) {
   const position = Number(statusData?.position ?? 0);
   const duration = Number(statusData?.duration ?? 0) || (Number(fallbackDurationMs || 0) / 1000);
@@ -1028,6 +1044,9 @@ async function playTrackById(id, { quality = "exhigh", style = "" } = {}) {
       await stopActivePlaybackBestEffort();
       await delay(250);
       await runNetease(["track", "play", String(id), "--quality", quality], { timeout: 45000 });
+      if (!(await furinaVerifyPlaybackStarted())) {
+        throw new Error("歌曲无法播放（可能无版权或需要 VIP）：" + (state.name || id));
+      }
       await writeState(state);
       return state;
     } catch (error) {
@@ -1336,6 +1355,9 @@ async function playTrackByIdFast(id, meta = {}) {
       if (!started) {
         await runNetease(["track", "play", trackId, "--quality", "exhigh"], { timeout: 30000 });
       }
+      if (!(await furinaVerifyPlaybackStarted())) {
+        throw new Error("歌曲无法播放（可能无版权或需要 VIP）：" + (base.name || trackId));
+      }
       // 歌曲开始后挂上 mpv EOF 监听：播完瞬间自动切换，不再依赖轮询
       furinaEnsureMpvMonitor();
       const t2 = Date.now();
@@ -1437,14 +1459,14 @@ function queueState() {
 const FURINA_QUEUE_FILE = path.join(rootDir, ".furina-queue.json");
 function saveFurinaQueue() {
   try {
-    fs.writeFileSync(FURINA_QUEUE_FILE, JSON.stringify({ tracks: furinaQueue, index: furinaQueueIndex, mode: furinaQueueMode }, null, 2), "utf-8");
+    writeFileSync(FURINA_QUEUE_FILE, JSON.stringify({ tracks: furinaQueue, index: furinaQueueIndex, mode: furinaQueueMode }, null, 2), "utf-8");
   } catch {
     // 保存失败不影响播放
   }
 }
 function loadFurinaQueue() {
   try {
-    const raw = fs.readFileSync(FURINA_QUEUE_FILE, "utf-8");
+    const raw = readFileSync(FURINA_QUEUE_FILE, "utf-8");
     const data = JSON.parse(raw);
     if (Array.isArray(data.tracks)) {
       furinaQueue = data.tracks;
@@ -1489,19 +1511,45 @@ async function furinaQueueSet(trackIds, startIndex = 0) {
   }));
   const tracks = details.filter(Boolean);
   if (!tracks.length) throw new Error("无法解析任何歌曲，请先用 search_song 获取有效的歌曲 ID");
-  furinaQueue = tracks;
+  // ★ 校验可播放性：无版权 / 需 VIP 的歌曲直接剔除，避免“歌单建了却没有声音”
+  const urlCheck = await Promise.all(tracks.map(async (t) => {
+    try {
+      return { track: t, ok: Boolean(await furinaPrefetchUrl(t.id)) };
+    } catch {
+      return { track: t, ok: false };
+    }
+  }));
+  const skipped = urlCheck.filter((x) => !x.ok).map((x) => x.track.name || x.track.id);
+  const playable = urlCheck.filter((x) => x.ok).map((x) => x.track);
+  if (!playable.length) {
+    throw new Error("这些歌曲暂时无法播放（无版权或需要 VIP）：" + skipped.join("、"));
+  }
+  furinaQueue = playable;
   currentQueueSource = "furina"; // 芙宁娜歌单被激活
   saveFurinaQueue();
   void furinaPrefetchQueueUrls().catch(() => {}); // 后台预取整张歌单播放地址
   furinaBusy = true;
   furinaBusySince = Date.now();
   try {
-    furinaQueueIndex = Math.max(0, Math.min(tracks.length - 1, Number(startIndex) || 0));
-    furinaLastAdvanceAt = 0;
-    furinaCurrentId = String(tracks[furinaQueueIndex].id);
-    furinaStartedAtMs = Date.now();
-    const state = await playTrackByIdFast(tracks[furinaQueueIndex].id, tracks[furinaQueueIndex]);
-    return { queue: furinaQueueSnapshot(), playback: playbackInfo(state) };
+    const targetIndex = Math.max(0, Math.min(playable.length - 1, Number(startIndex) || 0));
+    let lastError = null;
+    // 从目标位置开始播放；某首启动失败则顺延下一首，避免卡在播不响的歌上
+    for (let attempt = 0; attempt < playable.length; attempt++) {
+      const idx = Math.min(playable.length - 1, targetIndex + attempt);
+      furinaQueueIndex = idx;
+      furinaLastAdvanceAt = 0;
+      furinaCurrentId = String(playable[idx].id);
+      furinaStartedAtMs = Date.now();
+      try {
+        const state = await playTrackByIdFast(playable[idx].id, playable[idx]);
+        return { queue: furinaQueueSnapshot(), playback: playbackInfo(state), skipped, playedIndex: idx };
+      } catch (error) {
+        lastError = error;
+        saveFurinaQueue();
+        // 继续尝试下一首
+      }
+    }
+    throw lastError ?? new Error("歌单里的歌曲都无法播放");
   } finally {
     furinaBusy = false;
   }
@@ -5083,6 +5131,20 @@ server.registerTool("search_song", {
   }
 });
 
+server.registerTool("get_song_audio", {
+  title: "Resolve song audio without playback",
+  description: "Read-only: get song metadata and a standard-quality audio URL available to the current account. Does not start a player or change its queue.",
+  inputSchema: { id: z.string().regex(/^\d{1,20}$/).describe("Track ID selected from search_song") },
+}, async ({ id }) => {
+  try {
+    const trackModule = await import(pathToFileURL(neteaseCliTrackModule).href);
+    const [track, audioUrl] = await Promise.all([getTrackDetail(id), trackModule.getTrackUrl(id, "standard")]);
+    return textResult({ success: true, track, audioUrl, quality: "standard" });
+  } catch {
+    return failResult("No playable audio is available for this track with the current account. It may require login or playback permission.");
+  }
+});
+
 server.registerTool("play_song", {
   title: "Search and play song",
   description: "Search for a song, play the best match with neteasecli/mpv, and return song info plus listening context. The style field is filled from NetEase song wiki when available.",
@@ -5267,7 +5329,7 @@ server.registerTool("queue_set", {
     return textResult({
       success: true,
       ...data,
-      message: `已创建 ${data.queue.tracks.length} 首歌的短时效歌单，开始播放第 ${(data.queue.index ?? 0) + 1} 首「${data.queue.current?.name ?? ""}」，播完会自动接下一首。`,
+      message: `已创建 ${data.queue.tracks.length} 首歌的短时效歌单，开始播放第 ${(data.queue.index ?? 0) + 1} 首「${data.queue.current?.name ?? ""}」，播完会自动接下一首。${data.skipped?.length ? "（已自动跳过无法播放的歌曲：" + data.skipped.join("、") + "）" : ""}`,
     });
   } catch (error) {
     return failResult(String(error.message ?? error));
@@ -5284,9 +5346,14 @@ server.registerTool("queue_add", {
   const ids = (Array.isArray(trackIds) ? trackIds : []).map(String).filter(Boolean);
   if (!ids.length) return failResult("trackIds 不能为空");
   const added = [];
+  const skipped = [];
   for (const id of ids) {
     if (furinaQueue.some((t) => String(t.id) === id)) continue;
     try {
+      if (!(await furinaPrefetchUrl(id))) {
+        skipped.push(id);
+        continue;
+      }
       const d = await getTrackDetail(id);
       const entry = {
         id: String(id),
@@ -5309,8 +5376,9 @@ server.registerTool("queue_add", {
   return textResult({
     success: true,
     added: added.length,
-    message: `已追加 ${added.length} 首到芙宁娜歌单（现有 ${furinaQueue.length} 首）`,
+    message: `已追加 ${added.length} 首到芙宁娜歌单（现有 ${furinaQueue.length} 首）${skipped.length ? "，已跳过无版权或需 VIP 的歌曲：" + skipped.join("、") : ""}`,
     queue: furinaQueueSnapshot(),
+    skipped,
   });
 });
 

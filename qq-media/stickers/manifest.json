@@ -1,0 +1,225 @@
+{
+    "version":  1,
+    "items":  [
+                  {
+                      "tags":  [
+                                   "开心",
+                                   "庆祝",
+                                   "成功"
+                               ],
+                      "description":  "好耶！",
+                      "id":  "furina_happy",
+                      "enabled":  true,
+                      "file":  "happy.png"
+                  },
+                  {
+                      "tags":  [
+                                   "得意",
+                                   "小骄傲",
+                                   "成功"
+                               ],
+                      "description":  "不愧是我",
+                      "id":  "furina_proud",
+                      "enabled":  true,
+                      "file":  "proud.png"
+                  },
+                  {
+                      "tags":  [
+                                   "安慰",
+                                   "倾听",
+                                   "陪伴"
+                               ],
+                      "description":  "我在听呢",
+                      "id":  "furina_comfort",
+                      "enabled":  true,
+                      "file":  "comfort.png"
+                  },
+                  {
+                      "tags":  [
+                                   "思考",
+                                   "疑惑",
+                                   "认真"
+                               ],
+                      "description":  "让我想想",
+                      "id":  "furina_thinking",
+                      "enabled":  true,
+                      "file":  "thinking.png"
+                  },
+                  {
+                      "tags":  [
+                                   "问候",
+                                   "登场",
+                                   "你好"
+                               ],
+                      "description":  "亮相啦！",
+                      "id":  "furina_hello",
+                      "enabled":  true,
+                      "file":  "hello.png"
+                  },
+                  {
+                      "tags":  [
+                                   "晚安",
+                                   "休息",
+                                   "温柔"
+                               ],
+                      "description":  "晚安啦",
+                      "id":  "furina_night",
+                      "enabled":  true,
+                      "file":  "night.png"
+                  },
+                  {
+                      "tags":  [
+                                   "惊讶",
+                                   "好奇",
+                                   "意外"
+                               ],
+                      "description":  "哦？",
+                      "id":  "furina_surprise",
+                      "enabled":  true,
+                      "file":  "surprise.png"
+                  },
+                  {
+                      "tags":  [
+                                   "尴尬",
+                                   "嘴硬",
+                                   "害羞"
+                               ],
+                      "description":  "咳……",
+                      "id":  "furina_awkward",
+                      "enabled":  true,
+                      "file":  "awkward.png"
+                  },
+                  {
+                      "tags":  [
+                                   "轻微生气",
+                                   "傲娇",
+                                   "调侃"
+                               ],
+                      "description":  "哼！",
+                      "id":  "furina_angry",
+                      "enabled":  true,
+                      "file":  "angry.png"
+                  },
+                  {
+                      "tags":  [
+                                   "鼓励",
+                                   "加油",
+                                   "坚持"
+                               ],
+                      "description":  "再试一次！",
+                      "id":  "furina_cheer",
+                      "enabled":  true,
+                      "file":  "cheer.png"
+                  },
+                  {
+                      "tags":  [
+                                   "音乐",
+                                   "歌剧",
+                                   "舞台"
+                               ],
+                      "description":  "好戏开场",
+                      "id":  "furina_music",
+                      "enabled":  true,
+                      "file":  "music.png"
+                  },
+                  {
+                      "tags":  [
+                                   "天气",
+                                   "下雨",
+                                   "关心"
+                               ],
+                      "description":  "带好雨伞",
+                      "id":  "furina_weather",
+                      "enabled":  true,
+                      "file":  "weather.png"
+                  },
+                  {
+                      "tags":  [
+                                   "提醒",
+                                   "喝水",
+                                   "关心"
+                               ],
+                      "description":  "记得喝水",
+                      "id":  "furina_reminder",
+                      "enabled":  true,
+                      "file":  "reminder.png"
+                  },
+                  {
+                      "tags":  [
+                                   "赞同",
+                                   "同意",
+                                   "认可"
+                               ],
+                      "description":  "说得对！",
+                      "id":  "furina_agree",
+                      "enabled":  true,
+                      "file":  "agree.png"
+                  },
+                  {
+                      "tags":  [
+                                   "疑问",
+                                   "惊讶",
+                                   "求证"
+                               ],
+                      "description":  "真的吗？",
+                      "id":  "furina_question",
+                      "enabled":  true,
+                      "file":  "question.png"
+                  },
+                  {
+                      "tags":  [
+                                   "蛋糕",
+                                   "甜点",
+                                   "开心"
+                               ],
+                      "description":  "蛋糕时间！",
+                      "id":  "furina_cake",
+                      "enabled":  true,
+                      "file":  "cake.png"
+                  },
+                  {
+                      "tags":  [
+                                   "忙碌",
+                                   "认真",
+                                   "工作"
+                               ],
+                      "description":  "先忙正事",
+                      "id":  "furina_busy",
+                      "enabled":  true,
+                      "file":  "busy.png"
+                  },
+                  {
+                      "tags":  [
+                                   "害羞",
+                                   "嘴硬",
+                                   "傲娇"
+                               ],
+                      "description":  "才没有呢",
+                      "id":  "furina_shy",
+                      "enabled":  true,
+                      "file":  "shy.png"
+                  },
+                  {
+                      "tags":  [
+                                   "调皮",
+                                   "得意",
+                                   "轻松"
+                               ],
+                      "description":  "哼哼～",
+                      "id":  "furina_wink",
+                      "enabled":  true,
+                      "file":  "wink.png"
+                  },
+                  {
+                      "tags":  [
+                                   "再见",
+                                   "谢幕",
+                                   "告别"
+                               ],
+                      "description":  "下次见！",
+                      "id":  "furina_bye",
+                      "enabled":  true,
+                      "file":  "bye.png"
+                  }
+              ]
+}

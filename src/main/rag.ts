@@ -10,6 +10,7 @@
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { loadTtsConfig } from './tts';
 import { parseFileText, SUPPORTED_EXT } from './doc-parsers';
 const CHUNK_SIZE = 500;      // 每块约 500 字符
@@ -32,6 +33,7 @@ export interface IndexedFile {
   size: number;
   chunkCount: number;
   indexedAt: number;
+  contentHash?: string;
 }
 
 export type WorldbookMode = 'permanent' | 'cascade' | 'contextual';
@@ -284,13 +286,8 @@ async function ensureEmbeddingConsistency(): Promise<void> {
     state.embeddings.some((v) => !v || v.length !== LOCAL_EMBED_DIM);
   if (!needRebuild) return;
   console.log(`[RAG] 检测到向量维度不一致，用本地模型重新向量化 ${state.chunks.length} 个分块…`);
-  const vectors = await embedTexts(state.chunks.map((c) => c.text), 'db');
-  if (vectors.length === state.chunks.length) {
-    state.embeddings = vectors;
-    state.ready = true;
-    saveState();
-    console.log('[RAG] 向量重建完成');
-  }
+  // Reuse identity/content checks: a concurrent import may change same-size documents.
+  await embedChunks(state.chunks.slice());
 }
 
 function cosine(a: number[], b: number[]): number {
@@ -328,71 +325,57 @@ function collectFiles(target: string): string[] {
   return out;
 }
 
-/** 给指定分块补向量并保存（后台执行，不阻塞） */
+/** 给指定分块补向量；重导入期间按分块身份与内容核对，旧任务不覆盖新资料。 */
 async function embedChunks(chunks: KnowledgeChunk[]): Promise<void> {
   if (chunks.length === 0) return;
-  const vectors = await embedTexts(chunks.map((c) => c.text));
-  if (vectors.length === 0) return;
+  const vectors = await embedTexts(chunks.map(c => c.text));
+  if (!vectors.length) return;
   if (!state.embeddings) state.embeddings = [];
-  // 按分块顺序对齐追加（幂等：按 chunks 数量）
-  while (state.embeddings.length < state.chunks.length) {
-    state.embeddings.push(new Array(vectors[0].length).fill(0));
+  while (state.embeddings.length < state.chunks.length) state.embeddings.push([]);
+  const current = new Map(state.chunks.map((chunk, index) => [chunk.id, { chunk, index }]));
+  let applied = 0;
+  for (let i = 0; i < Math.min(chunks.length, vectors.length); i++) {
+    const target = current.get(chunks[i].id);
+    if (!target || target.chunk.text !== chunks[i].text) continue;
+    state.embeddings[target.index] = vectors[i]; applied++;
   }
-  const offset = state.chunks.length - chunks.length;
-  for (let i = 0; i < vectors.length; i++) {
-    state.embeddings[offset + i] = vectors[i];
-  }
-  saveState();
-  console.log(`[RAG] 已向量化 ${chunks.length} 个分块`);
+  if (applied) { saveState(); console.log(`[RAG] 已向量化 ${applied} 个当前分块`); }
 }
 
-/** 导入一个文件或文件夹（txt/md/json/csv） */
+/** 导入文件/目录；只替换内容改变的同一路径，保留其他已导入的个人资料。 */
 export async function importKnowledgePath(target: string): Promise<{ imported: number; chunks: number; skipped: string[] }> {
   if (!state.ready) loadState();
   const files = collectFiles(target);
-  const skipped: string[] = [];
-  const newChunks: KnowledgeChunk[] = [];
+  const skipped: string[] = [], newChunks: KnowledgeChunk[] = [];
   let imported = 0;
   for (const f of files) {
-    const ext = path.extname(f).toLowerCase();
-    if (!SUPPORTED_EXT.includes(ext)) {
-      skipped.push(`${path.basename(f)}（不支持 ${ext}）`);
-      continue;
-    }
-    if (state.files.some((x) => x.path === f)) {
-      skipped.push(`${path.basename(f)}（已导入）`);
-      continue;
-    }
+    if (!SUPPORTED_EXT.includes(path.extname(f).toLowerCase())) { skipped.push(`${path.basename(f)}（不支持的类型）`); continue; }
     try {
       const text = await parseFileText(f);
-      if (!text || text.trim().length < 10) {
-        skipped.push(`${path.basename(f)}（内容为空）`);
-        continue;
+      if (text === null) { skipped.push(`${path.basename(f)}（解析失败，保留旧索引）`); continue; }
+      const stat = fs.statSync(f);
+      const contentHash = createHash('sha256').update(text).digest('hex');
+      const previous = state.files.find(x => x.path === f);
+      if (previous?.contentHash === contentHash) { skipped.push(`${path.basename(f)}（内容未变化）`); continue; }
+      const chunks = text.trim().length >= 10 ? chunkText(text, f) : [];
+      // Chunk IDs contain the absolute source path; same-basename files remain distinct.
+      if (previous) {
+        const keep = state.chunks.map((chunk, index) => ({ chunk, index })).filter(({ chunk }) => !chunk.id.startsWith(f + '#'));
+        state.embeddings = state.embeddings ? keep.map(({ index }) => state.embeddings![index] ?? []) : null;
+        state.chunks = keep.map(({ chunk }) => chunk);
+        state.files = state.files.filter(x => x.path !== f);
       }
-      const chunks = chunkText(text, f);
-      newChunks.push(...chunks);
-      state.files.push({ path: f, name: path.basename(f), size: fs.statSync(f).size, chunkCount: chunks.length, indexedAt: Date.now() });
-      imported += 1;
-    } catch (err) {
-      skipped.push(`${path.basename(f)}（读取失败）`);
-      console.error('[RAG] 导入失败:', f, err);
-    }
+      state.files.push({ path: f, name: path.basename(f), size: stat.size, chunkCount: chunks.length, indexedAt: Date.now(), contentHash });
+      newChunks.push(...chunks); imported++;
+    } catch { skipped.push(`${path.basename(f)}（读取失败，保留可用索引）`); console.warn('[RAG] import status=read_error'); }
   }
-  if (newChunks.length > 0) {
-    const base = state.chunks.length;
+  if (imported) {
     state.chunks.push(...newChunks);
-    // 为旧分块先补零占位，保证对齐；向量在后台补齐
     if (!state.embeddings) state.embeddings = [];
     while (state.embeddings.length < state.chunks.length) state.embeddings.push([]);
-    rebuildBm25();
-    saveState();
-    void embedChunks(newChunks).then(() => {
-      state.ready = true;
-    }).catch(() => {
-      state.ready = true;
-    });
-    state.ready = true;
-    console.log(`[RAG] 导入 ${imported} 个文件，新增 ${newChunks.length} 个分块`);
+    state.ready = true; rebuildBm25(); saveState();
+    void embedChunks(newChunks).catch(() => console.warn('[RAG] embedding status=deferred'));
+    console.log(`[RAG] 导入/更新 ${imported} 个文件，新增 ${newChunks.length} 个分块`);
   }
   return { imported, chunks: newChunks.length, skipped };
 }

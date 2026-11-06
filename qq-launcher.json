@@ -1,0 +1,8 @@
+{
+  "napcatDirectory": "E:\\NatCap\\NapCat.52230.Shell",
+  "qqExecutable": "E:\\QQNT\\QQ.exe",
+  "botQQ": "",
+  "startupTimeoutSeconds": 180,
+  "openQQ": true,
+  "napcatSingleProcess": true
+}

@@ -54,3 +54,18 @@ _打包临时目录/
 furina.ico
 furina-avatar.png
 芙宁娜桌宠.exe
+
+
+qq-bot.json
+.qq-v2-backups/
+
+qq-network.json
+
+# 本群角色卡及其历史片段，仅本机使用
+.qq-member-cards/
+
+# 本地生成的芙芙翻唱音频与中间文件
+qq-media/covers/
+voice/singing-work/
+
+__pycache__/

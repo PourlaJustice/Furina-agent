@@ -18,6 +18,7 @@ import { clearTrustedTools, listTrustedTools } from './trust-store';
 import { screenshotHelper } from './screenshot';
 import { clearKnowledge, getKnowledgeStatus, importKnowledgePath, initKnowledgeBase, retrieveKnowledge } from './rag';
 import type { RagResult } from './rag';
+import { QQStartupError, startQQBot, stopQQBot } from './qq';
 
 // Windows 透明窗口开关
 // ★ Windows 系统通知（toast）必需：不设置 AppUserModelId 时通知会静默失败
@@ -536,7 +537,7 @@ function logChatToDb(userText: string, assistantText: string): void {
 function systemPrompt(rag?: RagResult | null): string {
   const parts = [FURINA_SYSTEM_PROMPT];
   const extra = loadWorldKnowledge();
-  if (extra) parts.push(`## 世界见闻（更新至 2026-08-03）\n${extra}`);
+  if (extra) parts.push(`## 世界见闻（日期与版本状态以资料内核验信息为准）\n${extra}`);
   const memory = buildMemoryContext();
   if (memory) parts.push(memory);
   // RAG 检索结果与 Worldbook 注入
@@ -1101,6 +1102,19 @@ app.whenReady().then(() => {
   void initMcp(); // MCP 外部工具服务器（阶段 8） // 恢复待办与提醒
   createWindow();
   setupPetTray(); // 托盘图标：显示/隐藏、全屏聊天、退出
+  try {
+    startQQBot();
+  } catch (error) {
+    // 只输出已知配置提示或错误类别，不打印可能包含Token的原始异常。
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const hint = error instanceof QQStartupError ? error.message
+      : error instanceof SyntaxError ? 'qq-bot.json或QQ状态文件的JSON格式错误'
+      : error instanceof Error && error.message === '此 Electron 未提供全局 WebSocket'
+        ? '此Electron未提供全局WebSocket，请使用支持该API的运行时或ws适配'
+      : code === 'EACCES' || code === 'EPERM' ? '无法读取配置或写入QQ状态目录，请检查文件权限'
+      : '未预期的初始化错误，请检查配置和QQ状态目录；未输出原始异常以保护凭据';
+    console.error('[QQ] 启动失败：' + hint);
+  }
   void initKnowledgeBase(); // 启动时后台建立知识库索引
   void initLangChainEmbeddings(); // 路线 B：LangChain 原生本地嵌入
   app.on('activate', () => {
@@ -1109,6 +1123,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  stopQQBot();
   void mcpManager.disconnectAll();
   screenshotHelper.stop();
 });

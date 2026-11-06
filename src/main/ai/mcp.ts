@@ -77,6 +77,8 @@ class MCPManager {
   private tools: McpToolEntry[] = [];
   private configs: MCPServerConfig[] = [];
   private started = false;
+  private ready?: Promise<void>;
+  private initialized = false;
 
   loadConfig(): MCPServerConfig[] {
     try {
@@ -96,7 +98,15 @@ class MCPManager {
   }
 
   /** 启动时调用：读取 mcp-servers.json 并连接所有启用的服务器（失败不影响主程序） */
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    return this.ready ??= this.initialize().finally(() => { this.initialized = true; });
+  }
+
+  status(): { initialized: boolean; servers: string[]; tools: number } {
+    return { initialized: this.initialized, servers: [...this.clients.keys()], tools: this.tools.length };
+  }
+
+  private async initialize(): Promise<void> {
     if (this.started) return;
     this.started = true;
     this.loadConfig();
@@ -118,7 +128,7 @@ class MCPManager {
         transport = new SSEClientTransport(new URL(cfg.url), cfg.headers ? { requestInit: { headers: cfg.headers } } : undefined);
       } else {
         if (!cfg.command) throw new Error('stdio 服务器缺少 command 配置');
-        transport = new StdioClientTransport({ command: cfg.command, args: cfg.args, env: cfg.env, cwd: cfg.cwd });
+        transport = new StdioClientTransport({ command: cfg.command, args: cfg.args, env: cfg.env, cwd: cfg.cwd ?? app.getAppPath() });
       }
       const client = new Client({ name: 'furina-agent', version: '1.0.0' });
       await withTimeout(client.connect(transport), CONNECT_TIMEOUT, `连接超时（${cfg.name}）`);

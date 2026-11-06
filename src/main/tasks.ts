@@ -1,3 +1,4 @@
+import { parseDueTime, formatReminderTime } from './reminder-time';
 // 待办 + 提醒：数据保存在 userData/tasks.json，提醒到点弹系统通知
 import { app, BrowserWindow, Notification } from 'electron';
 import fs from 'node:fs';
@@ -70,82 +71,8 @@ function saveStore(): void {
   }
 }
 
-function fmtTime(ts: number): string {
-  const d = new Date(ts);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-function nowIso(): string {
-  return fmtTime(Date.now());
-}
-
-// ---------- 时间解析 ----------
-function parseDueTime(input: string): number | null {
-  const s = String(input ?? '').trim();
-  if (!s) return null;
-  const now = new Date();
-
-  // 相对时间：N秒/分钟/小时/天后
-  const rel = s.match(/^(\d+)\s*(秒|分钟|小时|天)后$/);
-  if (rel) {
-    const n = Number(rel[1]);
-    const unit = rel[2];
-    const ms = unit === '秒' ? 1000 : unit === '分钟' ? 60_000 : unit === '小时' ? 3_600_000 : 86_400_000;
-    return now.getTime() + n * ms;
-  }
-
-  // 完整日期时间：2026-08-04 15:30 或 2026-08-04T15:30:00
-  const dt = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/);
-  if (dt) {
-    const d = new Date(Number(dt[1]), Number(dt[2]) - 1, Number(dt[3]), Number(dt[4]), Number(dt[5]), Number(dt[6] ?? 0));
-    return isNaN(d.getTime()) ? null : d.getTime();
-  }
-
-  // 明天/后天/今晚 + HH:mm
-  const day = s.match(/^(明天|后天|今晚)\s*(\d{1,2}):(\d{1,2})$/);
-  if (day) {
-    const d = new Date(now);
-    if (day[1] === '明天') d.setDate(d.getDate() + 1);
-    if (day[1] === '后天') d.setDate(d.getDate() + 2);
-    d.setHours(Number(day[2]), Number(day[3]), 0, 0);
-    if (day[1] === '今晚' && d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
-    return d.getTime();
-  }
-
-  // 今天 HH:mm 或 HH:mm（已过则算明天）
-  const hm = s.match(/^(\d{1,2}):(\d{1,2})$/);
-  if (hm) {
-    const d = new Date(now);
-    d.setHours(Number(hm[1]), Number(hm[2]), 0, 0);
-    if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
-    return d.getTime();
-  }
-
-  // 中文时段：明天下午3点 / 下午3点 / 3点 / 晚上8点半 / 3点30分
-  const cn = s.match(/^(明天|后天|今晚)?\s*(凌晨|上午|中午|下午|晚上)?\s*(\d{1,2})\s*点(?:\s*(\d{1,2})\s*分?|半)?$/);
-  if (cn) {
-    const d = new Date(now);
-    if (cn[1] === '明天') d.setDate(d.getDate() + 1);
-    if (cn[1] === '后天') d.setDate(d.getDate() + 2);
-    let hour = Number(cn[3]);
-    const minute = cn[4] !== undefined ? Number(cn[4]) : s.includes('半') ? 30 : 0;
-    const period = cn[2];
-    if (period === '下午' || period === '晚上') {
-      if (hour < 12) hour += 12;
-    } else if (period === '凌晨') {
-      if (hour === 12) hour = 0;
-    } else if (period === '中午') {
-      if (hour < 12) hour += 12;
-    }
-    if (hour === 24) hour = 0;
-    d.setHours(hour, minute, 0, 0);
-    if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
-    return d.getTime();
-  }
-
-  return null;
-}
+const fmtTime = formatReminderTime;
+function nowIso(): string { return fmtTime(Date.now()); }
 
 // ---------- 提醒调度 ----------
 function clearTimer(id: string): void {
