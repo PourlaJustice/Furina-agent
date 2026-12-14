@@ -127,14 +127,7 @@ npm run dev
   （构建产物在 `resources/bin/`，已加入 .gitignore）
 
 
-## 📦 全量打包（发给信任的开发者）
 
-运行根目录的 `打包.bat`，会把**全部内容**（源码、依赖 node_modules、Live2D 模型、内置便携 Node 24、Playwright 浏览器、网易云播放器、密钥配置）压缩成 `Furina-agent-full-package.zip` 放到项目上级目录。收件人解压后双击 `一键启动.bat` 即可运行，无需安装任何软件。
-
-- 收件人开发：解压后直接改源码，重新双击 `一键启动.bat`（自动重新构建）
-- 同步开发建议配合 GitHub 仓库（压缩包不含 .git 历史）
-- 注意：包内含 API Key / 网易云 Cookie 等个人凭据，仅限信任者使用，勿公开分享
-- 如需去掉某个服务，在 `mcp-servers.json` 中把对应条目 `enabled` 改为 `false`
 ## 🧰 Agent 工具列表
 
 | 分类 | 工具 | 说明 |
