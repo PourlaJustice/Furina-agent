@@ -58,11 +58,19 @@ export class GroupContext {
     this.windows.set(group, this.get(group).filter(m => m.messageId !== id)); this.bump(group);
   }
 }
-export function formatContext(messages: ContextMessage[]): string {
+const beijingTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+export function formatContext(messages: ContextMessage[], sourceId?: string): string {
   // JSON lines keep nicknames and message bodies as quoted data, never role delimiters.
-  return messages.slice(-10).map(m => JSON.stringify({
-    id: m.messageId, qq: m.userId, name: m.displayName, self: m.isSelf,
-    time: new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(m.timestamp),
-    sharedLocation: m.location ? { available: true, label: m.location.label } : undefined, text: m.text, textWithMentions: m.textWithMentions, chatTargetQQ: m.chatTargetQQ, at: m.atQQs, replyTo: m.replyToMessageId, media: m.media.map(a => ({ id: a.id, kind: a.kind, isSticker: a.isSticker })),
-  })).join('\n');
+  return messages.slice(-10).map(m => {
+    const limit = m.messageId === sourceId ? 3000 : 260;
+    const original = m.textWithMentions && m.atQQs.length ? m.textWithMentions : m.text;
+    return JSON.stringify({
+      id: m.messageId, qq: m.userId, name: m.displayName, self: m.isSelf || undefined,
+      time: beijingTime.format(m.timestamp),
+      sharedLocation: m.location?.label,
+      text: original.length > limit ? original.slice(0, limit) + '…' : original,
+      at: m.atQQs.length ? m.atQQs : undefined, replyTo: m.replyToMessageId,
+      media: m.media.length ? m.media.map(a => ({ id: a.id, kind: a.kind, isSticker: a.isSticker })) : undefined,
+    });
+  }).join('\n');
 }

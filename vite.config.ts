@@ -34,6 +34,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, "src/renderer/index.html"),
         "pet-menu": resolve(__dirname, "src/renderer/pet-menu.html"),
+        control: resolve(__dirname, "src/renderer/control.html"),
         alarm: resolve(__dirname, "src/renderer/alarm.html"),
       },
     },

@@ -27,6 +27,8 @@ export class QQStartupError extends Error {
   }
 }
 
+export function isQQBotRunning(): boolean { return !!shutdown; }
+
 export function startQQBot(): void {
   if (shutdown) return;
   const configFile = path.join(app.getAppPath(), 'qq-bot.json');
@@ -42,7 +44,7 @@ export function startQQBot(): void {
   const mode = raw.mode as Mode;
   if (!['echo', 'chat', 'agent'].includes(mode)) throw new QQStartupError('mode必须为echo/chat/agent');
   if (typeof raw.wsUrl !== 'string' || typeof raw.token !== 'string' || !raw.token.trim()) {
-    throw new QQStartupError('请配置有效的wsUrl与非空OneBot Token，Token须与NapCat的WS服务端一致');
+    throw new QQStartupError('请配置有效的wsUrl与非空OneBot Token，Token须与 OneBot 网关的 WS 服务端一致');
   }
   let url: URL;
   try { url = new URL(raw.wsUrl); } catch {
@@ -55,6 +57,10 @@ export function startQQBot(): void {
   if (!Array.isArray(raw.allowedGroups) || !raw.allowedGroups.length
       || !raw.allowedGroups.every((id) => typeof id === 'string' && /^\d+$/.test(id))) {
     throw new QQStartupError('allowedGroups必须为非空的群号字符串数组');
+  }
+  const expectedBotQQ = raw.expectedBotQQ;
+  if (expectedBotQQ !== undefined && (typeof expectedBotQQ !== 'string' || !/^\d{5,15}$/.test(expectedBotQQ))) {
+    throw new QQStartupError('expectedBotQQ 必须为机器人 QQ 号字符串');
   }
   const allowed = new Set(raw.allowedGroups as string[]);
   const dir = path.join(app.getPath('userData'), 'qq-bot');
@@ -88,6 +94,7 @@ export function startQQBot(): void {
   const runtimeFile = path.join(dir, 'runtime.json');
   const moduleStamp = fs.statSync(__filename).mtimeMs;
   let connected = false;
+  let connectionVersion = 0;
   function writeRuntime(): void {
     try {
       const temp = runtimeFile + '.tmp';
@@ -98,8 +105,19 @@ export function startQQBot(): void {
     } catch { console.warn('[QQ] 运行状态文件无法写入，一键启动器可能无法确认就绪'); }
   }
   const client = new OneBotClient(raw.wsUrl, raw.token, receive, (value) => {
-    connected = value;
+    const version = ++connectionVersion;
+    connected = value && expectedBotQQ === undefined && raw.gateway !== 'snowluma';
     writeRuntime();
+    if (!value || connected) return;
+    void Promise.all([
+      client.call('get_login_info', {}) as Promise<{ user_id?: unknown }>,
+      raw.gateway === 'snowluma' ? client.call('get_version_info', {}) as Promise<{ app_name?: unknown }> : undefined,
+    ]).then(([identity, gateway]) => {
+      if (version !== connectionVersion || stopped) return;
+      connected = (expectedBotQQ === undefined || String(identity.user_id) === expectedBotQQ)
+        && (raw.gateway !== 'snowluma' || gateway?.app_name === 'SnowLuma');
+      writeRuntime();
+    }).catch(() => console.warn('[QQ] 网关身份校验失败'));
   });
   writeRuntime();
   const runtimeTimer = setInterval(writeRuntime, 15_000);
@@ -116,9 +134,10 @@ export function startQQBot(): void {
     });
   }
   function receive(value: Record<string, unknown>): void {
-    if (stopped || value.post_type !== 'message' || value.message_type !== 'group') return;
+    if (stopped || !connected || value.post_type !== 'message' || value.message_type !== 'group') return;
     const event = value as unknown as GroupEvent;
     if (![event.self_id, event.group_id, event.user_id].every((id) => /^\d+$/.test(String(id)))) return;
+    if (expectedBotQQ !== undefined && String(event.self_id) !== expectedBotQQ) return;
     if (!/^-?\d+$/.test(String(event.message_id))) return;
     if (!allowed.has(String(event.group_id)) || String(event.user_id) === String(event.self_id)) return;
     if (!Array.isArray(event.message)) return;

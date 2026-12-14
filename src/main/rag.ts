@@ -46,6 +46,7 @@ export interface WorldbookEntry {
 }
 
 export interface RagResult {
+  hasRelevantEvidence?: boolean;
   chunks: KnowledgeChunk[];
   worldbook: WorldbookEntry[];
 }
@@ -451,6 +452,7 @@ export async function retrieveKnowledge(query: string, topK = 5, timeoutMs = 250
 
   // 2) 语义向量（异步，超时降级）
   let semTop: number[] = [];
+  const semanticMatches = new Set<number>();
   if (state.embeddings && state.embeddings.length === chunks.length) {
     try {
       const qv = await Promise.race([embedTexts([query], 'query'), sleep(timeoutMs).then(() => [] as number[][])]);
@@ -461,6 +463,7 @@ export async function retrieveKnowledge(query: string, topK = 5, timeoutMs = 250
           if (ev && ev.length > 0) sims.push({ idx: i, s: cosine(qv[0], ev) });
         }
         sims.sort((a, b) => b.s - a.s);
+        for (const { idx, s } of sims) if (s >= 0.50) semanticMatches.add(idx);
         semTop = sims.slice(0, Math.min(12, sims.length)).map((x) => x.idx);
       }
     } catch {
@@ -484,6 +487,12 @@ export async function retrieveKnowledge(query: string, topK = 5, timeoutMs = 250
   scored.sort((a, b) => b.score - a.score);
   const picked = scored.slice(0, Math.max(1, topK)).map((x) => x.idx);
   result.chunks = picked.map((i) => chunks[i]);
+  const terms = [...new Set(tokenize(query))].filter(term => !/^(?:什么|是什|何为|怎么|如何|为什么|为何|介绍|一下|告诉|请问|the|what|who|how|why|is|are)$/i.test(term));
+  result.hasRelevantEvidence = picked.some(idx => semanticMatches.has(idx) && !/简历|resume|个人信息|自我介绍|个人简介/i.test(chunks[idx].file)) || (terms.length > 0 && result.chunks.some(chunk => {
+    if (/简历|resume|个人信息|自我介绍|个人简介/i.test(chunk.file)) return false;
+    const vocabulary = new Set(tokenize(chunk.text));
+    return terms.filter(term => vocabulary.has(term)).length >= Math.ceil(terms.length * 0.55);
+  }));
 
   // ★ 个人资料文件（简历等）始终优先注入，确保芙宁娜认识用户本人
   const personalNames = state.files

@@ -69,3 +69,9 @@ qq-media/covers/
 voice/singing-work/
 
 __pycache__/
+
+# Local image generation credentials
+qq-imagegen.json
+
+# Local SnowLuma configuration, logs and data
+/.snowluma-furina/

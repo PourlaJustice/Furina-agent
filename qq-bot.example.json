@@ -1,7 +1,9 @@
 {
   "enabled": false,
   "mode": "agent",
-  "wsUrl": "ws://127.0.0.1:3001/",
+  "wsUrl": "ws://127.0.0.1:5301/",
+  "gateway": "snowluma",
+  "expectedBotQQ": "123456789",
   "token": "REPLACE_WITH_YOUR_ONEBOT_TOKEN",
   "allowedGroups": [
     "123456789"
@@ -96,7 +98,8 @@
       "maxPerReply": 1,
       "cooldownSeconds": 35,
       "source": "qq-favorites",
-      "autoCollect": true
+      "autoCollect": true,
+      "dailyCollect": false
     },
     "voice": {
       "enabled": true,

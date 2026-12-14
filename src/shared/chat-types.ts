@@ -26,7 +26,7 @@ export interface LLMProviderPreset {
 /** 内置服务商列表：DeepSeek / 通义千问 / Kimi / 智谱 / OpenRouter / 自定义 */
 export const LLM_PROVIDERS: LLMProviderPreset[] = [
   { id: "deepseek", label: "DeepSeek（深度求索）", baseUrl: "https://api.deepseek.com", model: "deepseek-chat", envVar: "DEEPSEEK_API_KEY" },
-  { id: "qwen", label: "通义千问（阿里云百炼）", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", envVar: "DASHSCOPE_API_KEY" },
+  { id: "qwen", label: "通义千问（阿里云百炼）", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3.8-flash", envVar: "DASHSCOPE_API_KEY" },
   { id: "kimi", label: "Kimi（月之暗面）", baseUrl: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k", envVar: "MOONSHOT_API_KEY" },
   { id: "glm", label: "智谱 GLM", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash", envVar: "ZHIPU_API_KEY" },
   { id: "openrouter", label: "OpenRouter（聚合平台）", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/auto", envVar: "OPENROUTER_API_KEY" },

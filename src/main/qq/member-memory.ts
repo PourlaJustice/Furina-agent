@@ -6,9 +6,11 @@ import type { V2Config } from './config';
 import type { ContextMessage } from './group-context';
 import type { HistoryCoverage } from './member-history';
 import { readJSON, writeJSON } from './storage';
+import { explicitRecall, relevanceFor, memoryExcerpt } from './memory-recall';
 import { formatMemberCard } from './role-card';
 import { DiningAdoptionWindow, type DiningChoice } from './dining-adoption';
 import { reviewedCardSchema, loadReviewedCards, renderReviewedCard } from './reviewed-cards';
+import type { AffinityCardInterests } from './affinity';
 
 const kinds = ['preferred_name', 'like', 'dislike', 'current_topic', 'reply_preference'] as const;
 const habits = {
@@ -228,27 +230,72 @@ export class QQMemberMemory {
     const key = this.key(group, user); if (!this.active(key)) return;
     const p = this.store.profiles[key]; if (p) { p.interactions++; p.updatedAt = Date.now(); this.touch(); }
   }
-  private view(key: string, query = ''): unknown {
-    const p = this.store.profiles[key]; if (!this.active(key) || !p) return undefined;
-    const tokens = new Set(query.match(/[\u4e00-\u9fff]{2}|[a-z0-9]{2,}/gi) ?? []);
-    const pinned = [...p.pinned].sort((a,b) => { const score = (text: string) => [...tokens].reduce((n,t) => n + Number(text.includes(t)),0); return score(b.text)-score(a.text) || b.at-a.at; }).slice(0,12);
-    return { historyOverview: p.generatedCard?.text.slice(0,2200), pinnedNotes: pinned.map(n => ({id:n.id, text:n.text, neverExpires:true})), qq: key.split(':')[1], nickname: p.name, familiarity: p.interactions >= 10 ? '已有多次互动' : p.interactions >= 3 ? '逐渐熟悉' : '初次相识阶段',
-      diningPreferences: p.diningPreferences.map(f => ({ name: f.name, meaning: '本人曾明确采纳，不等于到店、吃过或喜欢' })),
-      facts: p.facts.map(f => ({ id: f.id, kind: f.kind, ownWords: f.text, date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(f.updatedAt) })),
-      reviewedOverview: !p.generatedCard && p.reviewedCard ? { intro: p.reviewedCard.intro, tags: p.reviewedCard.tags, portrait: p.reviewedCard.portrait, throughAt: p.reviewedCard.throughAt } : undefined,
-      impressions: p.impressions.map(i => ({ tendency: habits[i.habit].text, evidenceCount: i.evidence.length, tentative: true })),
+  private view(group: string, user: string, query: string, primary: boolean) {
+    const key = this.key(group, user);
+    const profile = this.store.profiles[key];
+    if (!this.active(key) || !profile) return;
+    const relevance = relevanceFor(query);
+    const notes = profile.pinned.map(note => ({ note, score: relevance(note.text) }))
+      .filter(entry => entry.score >= 2 || (primary && explicitRecall.test(query)))
+      .sort((a, b) => b.score - a.score || b.note.at - a.note.at);
+    const facts = profile.facts.map(fact => ({ fact, score: relevance(fact.text) }))
+      .filter(entry => entry.score >= 2 || ['preferred_name', 'reply_preference'].includes(entry.fact.kind))
+      .sort((a, b) => b.score - a.score || b.fact.updatedAt - a.fact.updatedAt);
+    const card = profile.generatedCard?.text ?? profile.reviewedCard?.intro;
+    const includeCard = card && relevance(card) >= 2;
+    return {
+      qq: user,
+      nickname: profile.name,
+      pinnedNotes: notes.length ? notes.slice(0, primary ? 3 : 1).map(({ note }) => ({ text: memoryExcerpt(note.text, relevance, 420) })) : undefined,
+      facts: facts.length ? facts.slice(0, 5).map(({ fact }) => ({ kind: fact.kind, ownWords: fact.text.slice(0, 120) })) : undefined,
+      historyOverview: includeCard ? memoryExcerpt(card, relevance, 320) : undefined,
+      impressions: profile.impressions.length ? profile.impressions.slice(0, 2).map(item => habits[item.habit].text) : undefined,
     };
   }
+
   context(group: string, requester: string, messages: ContextMessage[], preferredQQs: string[] = []): string {
     if (!this.options.enabled || !this.writable) return '长期记忆未启用或暂不可用。';
+    const key = this.key(group, requester);
+    if (this.store.paused[key]) return '本轮发起者已暂停长期记忆。';
     this.prune();
-    const users = [...new Set([requester, ...preferredQQs.filter(qq => /^\d{5,15}$/.test(qq)), ...messages.filter(m => !m.isSelf && m.groupId === group).slice().reverse().map(m => m.userId)])].slice(0, 4);
-    const profiles = users.map(u => this.view(this.key(group, u), messages.filter(m=>m.userId===requester&&!m.isSelf).at(-1)?.text ?? '')).filter(Boolean);
-    const payload = { scope: '仅本群；昵称仅为显示，身份以QQ号为准', requesterMemoryPaused: !!this.store.paused[this.key(group, requester)], profiles };
-    while (JSON.stringify(payload).length > 7500 && profiles.length > 1) profiles.pop();
-    return JSON.stringify(payload);
+    const query = [...messages].reverse().find(message => !message.isSelf && message.userId === requester)?.text ?? '';
+    const users = [...new Set([requester, ...preferredQQs])].slice(0, 2);
+    const profiles = users.flatMap(user => {
+      const profile = this.view(group, user, query, user === requester);
+      return profile ? [profile] : [];
+    });
+    const payload = { profiles };
+    while (JSON.stringify(payload).length > 1450) {
+      if (profiles.length > 1) { profiles.pop(); continue; }
+      const profile = profiles[0];
+      if (profile.historyOverview) delete profile.historyOverview;
+      else if (profile.facts?.length) profile.facts.pop();
+      else if (profile.pinnedNotes?.length) profile.pinnedNotes.pop();
+      else { profiles.pop(); break; }
+    }
+    return profiles.length ? JSON.stringify(payload) : '未找到相关长期记忆。';
   }
   canRemember(group: string, user: string): boolean { return this.active(this.key(group,user)); }
+  affinityCardInterests(group: string, user: string): AffinityCardInterests | undefined {
+    const key = this.key(group, user);
+    const profile = this.store.profiles[key];
+    if (!this.active(key) || !profile) return;
+    const cutoff = Date.now() - this.options.retentionDays * 86400000;
+    const generated = profile.generatedCard;
+    const reviewed = profile.reviewedCard;
+    const lines = generated && generated.updatedAt >= cutoff
+      ? generated.text.split(/\r?\n/).map(line => line.trim()).filter(line => !/^[【“「『"]/.test(line))
+      : reviewed && reviewed.throughAt >= Math.max(cutoff, Date.now() - 30 * 86400000)
+        ? [reviewed.intro, ...reviewed.tags, ...reviewed.portrait, ...reviewed.behaviors]
+        : [];
+    const facts = profile.facts.filter(fact => fact.updatedAt >= cutoff && fact.evidence.some(entry => entry.at >= cutoff));
+    return {
+      preferred: facts.filter(fact => fact.kind === 'like').map(fact => fact.text),
+      disliked: facts.filter(fact => fact.kind === 'dislike').map(fact => fact.text),
+      cardLines: lines.filter(eligible),
+    };
+  }
+
   historicalEvidence(group:string,user:string,rows:ContextMessage[]):ContextMessage[] {
     if(!this.canRemember(group,user))return [];const own=rows.filter(m=>m.groupId===group&&m.userId===user&&!m.isSelf&&eligible(m.text));const p=this.store.profiles[this.key(group,user)];
     for(const note of p?.pinned??[])if(!own.some(m=>m.messageId===note.messageId)&&eligible(note.text))own.push({groupId:group,userId:user,messageId:note.messageId,displayName:p.name,timestamp:note.at,isSelf:false,text:note.text,atQQs:[],media:[]});

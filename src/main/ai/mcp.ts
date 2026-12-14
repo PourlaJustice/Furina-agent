@@ -173,6 +173,13 @@ class MCPManager {
   }
 
   /** 退出前断开所有连接，避免残留子进程 */
+  async reload(): Promise<void> {
+    await this.ready?.catch(() => undefined);
+    await this.disconnectAll();
+    this.started = false; this.initialized = false; this.ready = undefined;
+    await this.init();
+  }
+
   async disconnectAll(): Promise<void> {
     const tasks: Promise<void>[] = [];
     for (const [, client] of this.clients) {

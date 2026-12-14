@@ -28,7 +28,7 @@ export class QQFavoriteStickers {
   private unknown = new Set<string>();
   private controller = new AbortController();
   private indexController?: AbortController;
-  constructor(private config: V2Config, private call: OneBot, private mayIndex: () => boolean = () => true) {
+  constructor(private config: V2Config, private call: OneBot, private mayIndex: () => boolean = () => true, private onCollected?: (id: string) => void, private mayAutoCollect: () => boolean = () => true) {
     const data = z.object({ version: z.literal(1), items: z.array(itemSchema).max(100), unknown: z.array(z.string().regex(/^qqfav_[a-f0-9]{32}$/)).max(100).default([]), collectionAt: z.array(z.number()).max(100).default([]) }).parse(readJSON(this.index, { version: 1, items: [] }));
     this.items = data.items.filter(item => this.validFile(item));
     this.unknown = new Set(data.unknown); this.collectionAt = data.collectionAt.filter(at => Date.now() - at < 86400000); this.lastCollect = Math.max(0, ...this.collectionAt);
@@ -40,7 +40,26 @@ export class QQFavoriteStickers {
   private save(): void { writeJSON(this.index, { version: 1, items: this.items, unknown: [...this.unknown].slice(-100), collectionAt: this.collectionAt }); }
   list(): Array<{ id: string; tags: string[]; description: string }> { return this.items.filter(i => i.labeled).map(({ id, tags, description }) => ({ id, tags, description })); }
   count(): number { return this.list().length; }
-  file(id: string): string | undefined { const item = this.items.find(i => i.id === id && i.labeled); return item && this.validFile(item) ? path.join(this.directory, item.file) : undefined; }
+  file(id: string, allowUnlabeled = false): string | undefined { const item = this.items.find(i => i.id === id && (i.labeled || allowUnlabeled)); return item && this.validFile(item) ? path.join(this.directory, item.file) : undefined; }
+  previewFiles(): string[] {
+    const files = this.items.filter(item => this.validFile(item)).map(item => path.join(this.directory, item.file));
+    // SnowLuma's saved order is oldest first, including indexes from earlier builds.
+    return this.config.gateway === 'snowluma' ? files.reverse() : files;
+  }
+  private addNewest(item: Favorite): void {
+    if (this.config.gateway === 'snowluma') this.items.push(item);
+    else this.items.unshift(item);
+  }
+  isBusy(): boolean { return !!this.pending || !!this.collecting; }
+  async rememberDaily(data: string, description: string, tags: string[]): Promise<void> {
+    if (this.pending) await this.pending; if (this.collecting) await this.collecting;
+    const match = /^data:image\/(png|jpeg|gif|webp);base64,(.+)$/.exec(data); if(!match)return;
+    const bytes=Buffer.from(match[2],'base64');if(bytes.length>4*1024*1024)return;
+    const hash=createHash('md5').update(bytes).digest('hex'),id='qqfav_'+hash,file=hash+'.'+match[1];
+    fs.mkdirSync(this.directory,{recursive:true});fs.writeFileSync(path.join(this.directory,file),bytes);
+    if(!this.items.some(i=>i.id===id)&&this.items.length<100)this.addNewest({id,file,description,tags,labeled:true});
+    this.unknown.delete(id);this.save();
+  }
   stop(): void { this.controller.abort(); this.pauseIndexing(); }
   pauseIndexing(): void { this.indexController?.abort(); }
   private async cache(url: string): Promise<{ id: string; file: string; data: string }> {
@@ -81,7 +100,9 @@ export class QQFavoriteStickers {
     const response = await this.call('fetch_custom_face_detail', { count: 100 });
     if (!Array.isArray(response)) throw new Error('FAVORITES_INVALID');
     const next: Favorite[] = []; let downloaded = 0, described = 0;
-    for (const raw of response.slice(0, 100)) {
+    const ordered = response.slice(0, 100);
+    if (this.config.gateway === 'snowluma') ordered.reverse(); // Prioritize the newest downloads.
+    for (const raw of ordered) {
       if (this.controller.signal.aborted) return;
       if (!raw || typeof raw !== 'object' || typeof raw.url !== 'string') continue;
       const md5 = typeof raw.md5 === 'string' ? raw.md5.toLowerCase() : '';
@@ -102,7 +123,7 @@ export class QQFavoriteStickers {
       next.push(item);
     }
     this.controller.signal.throwIfAborted();
-    this.items = next;
+    this.items = this.config.gateway === 'snowluma' ? next.reverse() : next;
     this.syncInterval = next.length < Math.min(response.length, 100) || next.some(i => !i.labeled) ? 30000 : 300000;
     this.save();
     console.log(`[QQ] favorites status=ready total=${this.items.length} indexed=${this.count()}`);
@@ -121,7 +142,7 @@ export class QQFavoriteStickers {
     const source = window.find(m => m.media.some(a => a.id === choice.attachmentId && a.kind === 'image'));
     const attachment = source?.media.find(a => a.id === choice.attachmentId);
     const explicitOwner = this.config.toolAccess.ownerQQs.includes(requester) && window.some(m => m.messageId === sourceId && m.userId === requester && /(?:收藏|收下|保存).{0,8}(?:表情|这张图|這張圖)|(?:表情|这张图|這張圖).{0,8}(?:收藏|收下|保存)/.test(m.text));
-    if (!attachment?.url || (!attachment.isSticker && !explicitOwner)) return;
+    if (!attachment?.url || (!attachment.isSticker && !explicitOwner) || (!explicitOwner && !this.mayAutoCollect())) return;
     try {
       signal.throwIfAborted();
       const cached = await this.cache(attachment.url);
@@ -133,8 +154,9 @@ export class QQFavoriteStickers {
       const result = await this.call('add_custom_face', { file: path.join(this.directory, cached.file), is_origin: true }, 30000) as { result?: unknown; code?: unknown; errCode?: unknown } | null;
       if (!result || ![result.result, result.code, result.errCode].some(v => v === 0) || [result.result, result.code, result.errCode].some(v => typeof v === 'number' && v !== 0)) throw new Error('COLLECT_NOT_CONFIRMED');
       this.controller.signal.throwIfAborted();
-      this.items.push({ id: cached.id, file: cached.file, description: choice.description, tags: choice.tags, labeled: true });
+      this.addNewest({ id: cached.id, file: cached.file, description: choice.description, tags: choice.tags, labeled: true });
       this.unknown.delete(cached.id); this.save();
+      if (!explicitOwner && attachment.isSticker) this.onCollected?.(cached.id);
       console.log('[QQ] favorites status=collected');
     } catch { console.warn('[QQ] favorites status=collect_unconfirmed'); }
   }

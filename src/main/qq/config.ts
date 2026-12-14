@@ -13,6 +13,7 @@ const conversation = z.object({
   contextMessages: z.literal(10).default(10), keepLegacyPersonalHistory: z.literal(false).default(false),
   allowUnmentioned: z.boolean().default(true), aliases: z.array(z.string().min(1).max(20)).min(1).max(10).default(['芙宁娜', '芙芙']),
   alwaysReplyQQs: z.array(z.string().regex(/^\d{5,15}$/)).max(20).default([]),
+  designer: z.object({ qq: z.string().regex(/^\d{5,15}$/), name: z.string().trim().min(1).max(40) }).optional(),
   peakHoursMentionOnly: peakHours.default({}),
   memberMemory: z.object({
     enabled: z.boolean().default(false), retentionDays: integer(90, 7, 365),
@@ -32,18 +33,20 @@ const voice = z.object({
   totalMaxPerHour: integer(20, 1, 100), fallbackToText: z.literal(true).default(true),
 });
 const override = z.object({ allowUnmentioned: z.boolean().optional(), voiceMode: z.enum(['auto', 'requested', 'off']).optional() });
+export const overridesSchema = z.record(override);
 const schema = z.object({
   enabled: z.literal(true), mode: z.enum(['echo', 'chat', 'agent']),
   wsUrl: z.string().url(), token: z.string().trim().min(1),
+  gateway: z.enum(['snowluma']).optional(), expectedBotQQ: z.string().regex(/^\d{5,15}$/).optional(),
   allowedGroups: z.array(z.string().regex(/^\d{5,15}$/)).min(1),
   conversation,
   media: z.object({
-    stickers: z.object({ enabled: z.boolean().default(true), source: z.enum(['local', 'qq-favorites', 'both']).default('local'), autoCollect: z.boolean().default(true), directory: z.string().default('qq-media/stickers'), maxPerReply: z.literal(1).default(1), cooldownSeconds: integer(60, 0, 3600) }).default({}),
+    stickers: z.object({ enabled: z.boolean().default(true), source: z.enum(['local', 'qq-favorites', 'both']).default('local'), autoCollect: z.boolean().default(true), dailyCollect: z.boolean().default(false), directory: z.string().default('qq-media/stickers'), maxPerReply: z.literal(1).default(1), cooldownSeconds: integer(60, 0, 3600) }).default({}),
     voice: voice.default({}),
   }).default({}),
   toolAccess: z.object({ ownerQQs: z.array(z.string().regex(/^\d{5,15}$/)).default([]), maxCallsPerTurn: integer(4, 1, 8) }).default({}),
   reminders: z.object({ timezone: z.literal('Asia/Shanghai').default('Asia/Shanghai'), lateDeliveryGraceSeconds: integer(600, 0, 86400), maxPendingPerUser: integer(10, 1, 50) }).default({}),
-  groupOverrides: z.record(override).default({}),
+  groupOverrides: overridesSchema.default({}),
 });
 export type V2Config = z.infer<typeof schema>;
 export function parseV2Config(raw: unknown): V2Config {

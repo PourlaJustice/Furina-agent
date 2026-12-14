@@ -13,25 +13,16 @@ function load(root) {
   const ws = new URL(qq.wsUrl);
   if (ws.protocol !== 'ws:' || !['127.0.0.1', 'localhost'].includes(ws.hostname) || ws.pathname !== '/') throw new Error('ONEBOT_URL_INVALID');
   if (!Array.isArray(qq.allowedGroups) || !qq.allowedGroups.length) throw new Error('GROUPS_EMPTY');
-  const napcat = path.resolve(settings.napcatDirectory);
-  const version = json(path.join(napcat, 'versions/config.json')).curVersion;
-  if (!/^[A-Za-z0-9._-]+$/.test(version)) throw new Error('NAPCAT_VERSION_INVALID');
-  const configDirectory = path.join(napcat, 'versions', version, 'resources/app/napcat/config');
-  const webui = json(path.join(configDirectory, 'webui.json'));
-  let botQQ = String(settings.botQQ ?? '').trim();
-  if (!botQQ) {
-    const accounts = fs.readdirSync(configDirectory).filter((file) => /^onebot11_\d+\.json$/.test(file)).flatMap((file) => {
-      const conf = json(path.join(configDirectory, file));
-      const match = (conf.network?.websocketServers ?? []).some((server) =>
-        server.enable && Number(server.port) === Number(ws.port || 80) && server.token === qq.token);
-      return match ? [file.match(/^onebot11_(\d+)\.json$/)[1]] : [];
-    });
-    if (accounts.length !== 1) throw new Error('BOT_ACCOUNT_NOT_UNIQUE');
-    botQQ = accounts[0];
-  }
-  if (!/^\d{5,15}$/.test(botQQ)) throw new Error('BOT_ACCOUNT_INVALID');
+  if (settings.provider !== 'snowluma') throw new Error('SNOWLUMA_PROVIDER_REQUIRED');
+  const botQQ = String(settings.botQQ ?? '').trim();
+  if (!/^\d{5,10}$/.test(botQQ) || qq.expectedBotQQ !== botQQ || qq.gateway !== 'snowluma') throw new Error('BOT_ACCOUNT_INVALID');
+  const webUiPort = settings.snowlumaWebUiPort;
+  if (!Number.isInteger(webUiPort) || webUiPort < 1024 || webUiPort > 65535 || webUiPort === Number(ws.port)) throw new Error('WEBUI_PORT_INVALID');
+  if (!ws.port || ws.search || ws.hash || ws.username || ws.password) throw new Error('ONEBOT_URL_INVALID');
+  if (typeof settings.snowlumaDirectory !== 'string' || !path.isAbsolute(settings.snowlumaDirectory)) throw new Error('SNOWLUMA_PATH_INVALID');
+  const snowluma = path.resolve(settings.snowlumaDirectory);
   const timeout = Math.min(600, Math.max(30, Number(settings.startupTimeoutSeconds) || 180));
-  return { settings, qq, ws, webui, timeout, botQQ, napcat, configDirectory };
+  return { settings, qq, ws, webUiPort, timeout, botQQ, snowluma };
 }
 
 function runtime(root) {
@@ -67,16 +58,17 @@ function inspect(root) {
   const needsBuild = previous?.fingerprint !== stamp || outputs.some((file) => !fs.existsSync(path.join(root, file)));
   const status = runtime(root);
   return {
-    ok: true, root, napcatDirectory: value.napcat,
-    napcatBoot: path.join(value.napcat, 'NapCatWinBootMain.exe'),
-    napcatConfigDirectory: value.configDirectory,
+    ok: true, root, snowlumaDirectory: value.snowluma,
+    snowlumaNode: path.join(value.snowluma, 'node.exe'),
+    snowlumaEntry: path.join(value.snowluma, 'index.mjs'),
+    snowlumaHome: path.join(root, '.snowluma-furina'),
+    oneBotPort: Number(value.ws.port),
     botQQ: value.botQQ, qqExecutable: value.settings.qqExecutable,
     mode: value.qq.mode, allowedGroups: value.qq.allowedGroups,
     conversationVersion: value.qq.conversation?.version || 1,
     qqConfigStamp: createHash('sha256').update(JSON.stringify(value.qq)).digest('hex'),
-    webUiPort: value.webui.port, startupTimeoutSeconds: value.timeout,
+    webUiPort: value.webUiPort, startupTimeoutSeconds: value.timeout,
     openQQ: value.settings.openQQ !== false,
-    napcatSingleProcess: value.settings.napcatSingleProcess === true,
     electron: path.join(root, 'node_modules/electron/dist/electron.exe'),
     needsBuild, fingerprint: stamp,
     runtimeFile: status.file, runtime: status.state, runtimeFresh: status.fresh,
@@ -84,6 +76,8 @@ function inspect(root) {
       ? fs.statSync(path.join(root, 'dist/main/main/qq/index.js')).mtimeMs : 0,
   };
 }
+
+const actions = ['get_login_info', 'get_status', 'get_version_info'];
 
 function probeOneBot(root, Socket = WebSocket) {
   const value = load(root);
@@ -100,21 +94,22 @@ function probeOneBot(root, Socket = WebSocket) {
     const url = new URL(value.qq.wsUrl); url.searchParams.set('access_token', value.qq.token);
     try { socket = new Socket(url); } catch { finish({ ready: false, reason: 'ONEBOT_CONNECT_FAILED' }); return; }
     socket.addEventListener('open', () => {
-      for (const action of ['get_login_info', 'get_status']) socket.send(JSON.stringify({ action, params: {}, echo: action }));
+      for (const action of actions) socket.send(JSON.stringify({ action, params: {}, echo: action }));
     });
     socket.addEventListener('message', (event) => {
       let message;
       try { message = JSON.parse(String(event.data)); } catch { return; }
-      if (!['get_login_info', 'get_status'].includes(message.echo)) return;
+      if (!actions.includes(message.echo)) return;
       if (message.status !== 'ok' || Number(message.retcode) !== 0) {
         finish({ ready: false, reason: 'ONEBOT_API_FAILED', retcode: Number(message.retcode) }); return;
       }
       results[message.echo] = message.data;
-      if (results.get_login_info && results.get_status) {
+      if (results.get_login_info && results.get_status && results.get_version_info) {
         const identityMatches = String(results.get_login_info.user_id) === value.botQQ;
         const online = results.get_status.online === true;
-        finish({ ready: identityMatches && online, online, identityMatches,
-          reason: !identityMatches ? 'BOT_ACCOUNT_MISMATCH' : !online ? 'QQ_OFFLINE' : 'READY' });
+        const providerMatches = results.get_version_info.app_name === 'SnowLuma';
+        finish({ ready: providerMatches && identityMatches && online, online, identityMatches,
+          reason: !providerMatches ? 'WRONG_PROVIDER' : !identityMatches ? 'BOT_ACCOUNT_MISMATCH' : !online ? 'QQ_OFFLINE' : 'READY' });
       }
     });
     socket.addEventListener('error', () => finish({ ready: false, reason: 'ONEBOT_UNAVAILABLE' }));
@@ -123,24 +118,41 @@ function probeOneBot(root, Socket = WebSocket) {
 }
 
 async function probeWebUi(root, fetcher = fetch) {
-  const { webui } = load(root);
-  const base = `http://127.0.0.1:${webui.port}/api`;
+  const { webUiPort } = load(root);
   try {
-    const response = await fetcher(base + '/auth/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hash: createHash('sha256').update(webui.token + '.napcat').digest('hex') }),
-      signal: AbortSignal.timeout(4000),
+    const response = await fetcher(`http://127.0.0.1:${webUiPort}/`, {
+      redirect: 'error', signal: AbortSignal.timeout(2000),
     });
-    const auth = await response.json();
-    if (!auth.data?.Credential) return { reachable: true, ready: false, reason: auth.data?.require2FA ? 'WEBUI_2FA_REQUIRED' : 'WEBUI_AUTH_REQUIRED' };
-    const login = await fetcher(base + '/QQLogin/CheckLoginStatus', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.data.Credential}` },
-      body: '{}', signal: AbortSignal.timeout(4000),
-    });
-    const state = (await login.json()).data ?? {};
-    return { reachable: true, ready: state.isLogin === true && state.coreReady === true,
-      phase: state.loginPhase, hasQRCode: !!state.qrcodeurl };
-  } catch { return { reachable: false, ready: false, reason: 'WEBUI_UNAVAILABLE' }; }
+    return { reachable: response.ok && /<title>SnowLuma[^<]*<\/title>/i.test(await response.text()) };
+  } catch { return { reachable: false }; }
+}
+
+function prepareSnowLuma(root) {
+  const { qq, ws, webUiPort, botQQ } = load(root);
+  const home = path.join(root, '.snowluma-furina');
+  const config = path.join(home, 'config');
+  fs.mkdirSync(config, { recursive: true });
+  // The global defaults have no listeners. Only the Furina account gets the local WS listener.
+  const empty = { httpServers: [], httpClients: [], wsServers: [], wsClients: [] };
+  const profile = { networks: empty, statusCommand: { enabled: false } };
+  const profiles = [
+    ['runtime.json', { webuiHost: '127.0.0.1', webuiPort: webUiPort, hookAutoLoad: false, webuiTls: { enabled: false } }],
+    ['onebot.json', profile],
+    [`onebot_${botQQ}.json`, { ...profile, mode: 'snapshot', networks: {
+      ...empty, wsServers: [{ name: 'furina', host: '127.0.0.1', port: Number(ws.port), path: '/', role: 'Universal',
+        accessToken: qq.token, messageFormat: 'array', reportSelfMessage: false }],
+    } }],
+  ];
+  for (const [name, value] of profiles) {
+    const file = path.join(config, name);
+    const previous = fs.existsSync(file) ? json(file) : {};
+    const data = JSON.stringify({ ...previous, ...value }, null, 2) + '\n';
+    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === data) continue;
+    const temp = file + '.tmp';
+    fs.writeFileSync(temp, data);
+    fs.renameSync(temp, file);
+  }
+  return { ok: true };
 }
 
 async function cli() {
@@ -149,13 +161,14 @@ async function cli() {
   if (command === 'inspect') return inspect(root);
   if (command === 'onebot') return await probeOneBot(root);
   if (command === 'webui') return await probeWebUi(root);
+  if (command === 'prepare-snowluma') return prepareSnowLuma(root);
   if (command === 'mark-built') {
     fs.writeFileSync(path.join(root, 'dist/qq-launcher-build.json'), JSON.stringify({ fingerprint: fingerprint(root), builtAt: Date.now() }, null, 2));
     return { ok: true };
   }
   throw new Error('COMMAND_INVALID');
 }
-module.exports = { load, inspect, fingerprint, probeOneBot, probeWebUi };
+module.exports = { load, inspect, fingerprint, probeOneBot, probeWebUi, prepareSnowLuma };
 if (require.main === module) cli().then((result) => console.log(JSON.stringify(result))).catch((error) => {
   const code = /^[A-Z_]+$/.test(error.message) ? error.message : 'CONFIG_OR_FILES_INVALID';
   console.log(JSON.stringify({ ok: false, reason: code })); process.exitCode = 1;

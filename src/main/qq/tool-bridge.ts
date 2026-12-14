@@ -1,3 +1,4 @@
+import { collectSportsResearch, sportsEvidence } from '../sports-research';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -6,7 +7,9 @@ import { tool, type StructuredToolInterface } from '@langchain/core/tools';
 import { z } from 'zod';
 import { mcpManager } from '../ai/mcp';
 import type { ToolDef } from '../agent';
-import { buildQQBasicTools } from './qq-agent';
+import { buildQQBasicTools } from './basic-tools';
+import { withAbort } from './with-abort';
+export { withAbort } from './with-abort';
 import type { V2Config } from './config';
 import type { ContextMessage } from './group-context';
 import type { Trigger } from './reply-policy';
@@ -14,19 +17,11 @@ import { QQTasks } from './reminder-tools';
 import { nativeQQVisionEnabled } from './vision';
 import { trustedSongURL, type QQSongAudio } from './song-audio';
 import { searchPublicWeb, searchRestaurants, type SearchResult } from './public-search';
-import { requesterLocation } from './dining-location';
+import { requesterLocation, diningTextContains } from './dining-location';
 import type { DiningChoice } from './dining-adoption';
 import { getWorldsSnapshot, compactWorldsSnapshot, type WorldsSnapshot } from './worlds-data';
 
-export type QQInvocation = { groupId: string; requesterQQ: string; sourceMessageId: string; trigger: Trigger; signal: AbortSignal; messages: ContextMessage[]; forceReply?: boolean; chatTarget?: { qq: string; name: string }; memberMemory?: string; diningPreferences?: DiningChoice[] };
-export function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new Error('QQ_ABORTED'));
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(new Error('QQ_ABORTED'));
-    signal.addEventListener('abort', abort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-  });
-}
+export type QQInvocation = { groupId: string; requesterQQ: string; sourceMessageId: string; trigger: Trigger; signal: AbortSignal; messages: ContextMessage[]; forceReply?: boolean; chatTarget?: { qq: string; name: string }; memberMemory?: string; diningPreferences?: DiningChoice[]; diningFollowup?: import('./dining-location').DiningOptions; affinity?: import('./affinity').Affinity; pastDialogue?: () => string | undefined };
 function isQQImage(url: URL): boolean {
   return url.protocol === 'https:' && ['qpic.cn', 'qq.com', 'gtimg.cn'].some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain));
 }
@@ -105,25 +100,36 @@ export async function buildQQV2Tools(config: V2Config, context: QQInvocation, ta
       return await def.execute(args);
     }), { name: def.name, description: def.description, schema: def.parameters as any }));
   }
+  tools.push(tool(async ({ query }) => run('sports_research', { query }, async () => {
+    const research = await collectSportsResearch(query, context.signal);
+    networkEvidence.searches.push({ status: research.sources.length ? 'ok' : 'unavailable', provider: 'sports-research-v4',
+      checkedAt: research.checkedAt, query, results: research.sources, note: '本轮多源查询；检查赛季、阶段、更新时间和统计口径，不沿用旧赛果。' });
+    return sportsEvidence(research);
+  }), { name: 'sports_research', description: '根据本次问题实时查询不同项目的公开赛事、对阵、赛果及相关队伍和选手数据；多词搜索、读取正文并按首轮发现补搜，LoL专用统计只是可选来源。每次重新抓取，不限世界赛或瑞士轮。不发送群友档案或私人聊天。', schema: z.object({ query: z.string().trim().min(2).max(220) }) }));
   tools.push(tool(async ({year}) => run('lol_worlds_snapshot',{year},async()=>{
     const snapshot=await getWorldsSnapshot(year,context.signal);networkEvidence.worlds.push(snapshot);return compactWorldsSnapshot(snapshot);
-  }), {name:'lol_worlds_snapshot',description:'直接读取英雄联盟赛事官网本届Worlds赛程和GPR，核实瑞士轮战绩、已交手记录、各战绩池及已赛/待赛状态，按常规不重赛规则计算对阵。名单不完整时只给明确条件分支，不能当作已确定结果。不需要搜索Key，不在电脑上打开浏览器。',schema:z.object({year:z.number().int().min(2020).max(2100)})}));
+  }), {name:'lol_worlds_snapshot',description:'直接读取英雄联盟赛事官网本届Worlds赛程，stageMatches含八强、四强、决赛的Bo5结果和待赛信息，matches仅为瑞士轮。核实瑞士轮战绩、已交手记录、各战绩池及已赛/待赛状态，按常规不重赛规则计算对阵。名单不完整时只给明确条件分支，不能当作已确定结果。不需要搜索Key，不在电脑上打开浏览器。',schema:z.object({year:z.number().int().min(2020).max(2100)})}));
   tools.push(tool(async ({ query, topic }) => run('web_search', { query, topic }, async () => { const result = await searchPublicWeb(query, context.signal, topic); networkEvidence.searches.push(result); return JSON.stringify(result); }), {
     name: 'web_search', description: '只读联网搜索，所有群成员均可查询公开新闻、游戏赛事、赛程、比分、官网等。返回来源链接、摘要、检索时间和可用的发布日期；不打开本机浏览器。不要发送群友档案、凭据或整段聊天。',
     schema: z.object({ query: z.string().trim().min(1).max(200), topic: z.enum(['general','news']).default('general') }),
   }));
   tools.push(tool(async ({ city, area, cuisine, budgetPerPerson }) => run('restaurant_search', { city, area, cuisine, budgetPerPerson }, async () => {
-    const location = requesterLocation(context.messages, context.groupId, context.requesterQQ, context.sourceMessageId);
+    // Explicit place queries take precedence over an earlier shared location.
+    const namedPlace = !!(city.trim() || area.trim());
+    const location = namedPlace ? undefined : requesterLocation(context.messages, context.groupId, context.requesterQQ, context.sourceMessageId);
     const sourceIndex = context.messages.findIndex(m => m.groupId === context.groupId && m.userId === context.requesterQQ && m.messageId === context.sourceMessageId && !m.isSelf);
-    const ownText = sourceIndex < 0 ? '' : context.messages.slice(Math.max(0, sourceIndex - 9), sourceIndex + 1).filter(m => m.groupId === context.groupId && m.userId === context.requesterQQ && !m.isSelf && Date.now() - m.timestamp <= 15 * 60000 && Date.now() - m.timestamp >= -60000).map(m => m.text).join('\n');
+    // The current source message has already passed receive's freshness check.
+    // QQ server clock skew must not erase its explicit place names here.
+    const ownText = sourceIndex < 0 ? '' : context.messages.slice(Math.max(0, sourceIndex - 9), sourceIndex + 1).filter(m => m.groupId === context.groupId && m.userId === context.requesterQQ && !m.isSelf
+      && (m.messageId === context.sourceMessageId || (Date.now() - m.timestamp <= 15 * 60000 && Date.now() - m.timestamp >= -120000))).map(m => m.text).join('\n');
     const cityName = city.replace(/市$/, '').trim();
-    if (!location && (!cityName || !area || !ownText.includes(cityName) || !ownText.includes(area))) {
-      const result = { status: 'unavailable', needsLocation: true, message: '请先询问提问者本人所在的城市和具体地标，或请本人分享QQ位置卡片。只能使用当前群最近10条、15分钟内本人提供的位置，不能使用其他群友位置、QQ资料地区或主人电脑IP。' };
+    if (!location && (!namedPlace || (cityName && !diningTextContains(ownText, cityName)) || (area && !diningTextContains(ownText, area)))) {
+      const result = { status: 'unavailable', needsLocation: true, message: '只回城市或地标就行，我会接着查这次的餐馆。也可以分享你自己的 QQ 位置卡片。' };
       networkEvidence.restaurants.push(result); return JSON.stringify(result);
     }
     const result = await searchRestaurants({ city: location ? '' : city, area: location ? '' : area, cuisine, budgetPerPerson, preferredRestaurants: context.diningPreferences, ...(location ? { location } : {}) }, context.signal);
     networkEvidence.restaurants.push(result); return JSON.stringify(result);
-  }), { name: 'restaurant_search', description: '查提问者本人QQ位置卡片或本人明确提供地标周围5公里的实际餐馆。程序自动绑定当前群和发起者的有效位置，模型不传坐标；有位置卡片时city/area留空。没有卡片必须提供本人说过的city和具体地标area。返回直线距离、真实评分/人均（可能缺失）与地图链接。不能通过QQ号自动获取手机GPS，不使用别人的位置。', schema: z.object({ city: z.string().trim().max(40).default(''), area: z.string().trim().max(60).default(''), cuisine: z.string().trim().min(1).max(40).default('美食'), budgetPerPerson: z.number().positive().max(10000).optional() }) }));
+  }), { name: 'restaurant_search', description: '按发起者文字指定的行政区或高德地点查实际餐馆。city逐字摘取本人原话的省市区县范围，area逐字摘取具体镇村、学校校区、地铁站/出口、道路门牌等地点；不擅自改写地名。只有行政区时area留空，有具体地点时查周围5公里。area可单独提供，重名时返回候选供选择。文字地点优先于旧位置卡片；无文字地点时city/area留空使用本人有效位置卡片。', schema: z.object({ city: z.string().trim().max(80).default(''), area: z.string().trim().max(120).default(''), cuisine: z.string().trim().min(1).max(40).default('美食'), budgetPerPerson: z.number().positive().max(10000).optional() }) }));
   for (const def of mcpManager.toToolDefs().filter(t => t.name.startsWith('qweather__'))) add(def);
   {
     const search = mcpManager.toToolDefs().find(t => t.name === 'netease-music__search_song');

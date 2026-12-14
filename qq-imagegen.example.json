@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "model": "qwen-image-2.0",
+  "region": "beijing",
+  "apiKey": "",
+  "size": "1024*1024",
+  "userCooldownSeconds": 60,
+  "groupCooldownSeconds": 20
+}

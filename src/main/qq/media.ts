@@ -1,3 +1,4 @@
+import type { GeneratedImage } from './image-generation';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -9,7 +10,7 @@ import type { V2Config } from './config';
 import type { Segment } from './group-context';
 import type { QQFavoriteStickers } from './favorite-stickers';
 import { isSongRequest, prepareSongClip, type QQSongAudio } from './song-audio';
-export type ReplyPlan = { action: 'reply' | 'wait' | 'ignore'; text: string; stickerId?: string; voice: boolean; replyToMessageId?: string; collectSticker?: { attachmentId: string; description: string; tags: string[] }; song?: QQSongAudio; coverId?: string; singingHandled?: boolean; diningRecommendations?: DiningChoice[] };
+export type ReplyPlan = { action: 'reply' | 'wait' | 'ignore'; text: string; stickerId?: string; selectedFavorite?: boolean; voice: boolean; replyToMessageId?: string; collectSticker?: { attachmentId: string; description: string; tags: string[] }; song?: QQSongAudio; coverId?: string; singingHandled?: boolean; generatedImage?: GeneratedImage; diningRecommendations?: DiningChoice[]; diningFollowup?: import('./dining-location').DiningOptions | null; keepDialogue?: boolean };
 export function voiceText(raw: string): string { return cleanTtsText(raw).replace(/```[\s\S]*?```/g, '').replace(/https?:\/\/\S+/g, '').replace(/[*#_`]/g, '').trim(); }
 const planSchema = z.object({ action: z.enum(['reply', 'wait', 'ignore']).default('reply'), text: z.string().max(6000).default(''), stickerId: z.string().max(80).nullable().optional(), voice: z.boolean().default(false), replyToMessageId: z.string().max(30).nullable().optional(), collectSticker: z.object({ attachmentId: z.string().max(80), description: z.string().min(1).max(300), tags: z.array(z.string().max(30)).max(8).default([]) }).nullable().optional() });
 export function parseReplyPlan(text: string): ReplyPlan {
@@ -56,6 +57,23 @@ export class QQMedia {
   async prepare(group: string, plan: ReplyPlan, source: string, voiceMode: 'auto' | 'requested' | 'off', signal: AbortSignal): Promise<Segment[][]> {
     const batches: Segment[][] = [];
     let text = plan.text;
+    if (plan.generatedImage) {
+      signal.throwIfAborted();
+      return [[{ type: 'image', data: { file: 'base64://' + plan.generatedImage.base64 } },
+        { type: 'text', data: { text: plan.text } }]];
+    }
+    if (plan.selectedFavorite && plan.stickerId) {
+      signal.throwIfAborted();
+      try {
+        const file = this.favorites?.file(plan.stickerId, true);
+        if (file) {
+          const bytes = fs.readFileSync(file);
+          return [[{ type: 'image', data: { file: 'base64://' + bytes.toString('base64'), sub_type: 1 } },
+            { type: 'text', data: { text: plan.text } }]];
+        }
+      } catch { /* The collection may have changed after opening its preview. */ }
+      return [[{ type: 'text', data: { text: '这张收藏表情已无法读取，请重新查看相册再选。' } }]];
+    }
     const forbidVoice = /(?:不要|别|別|不用|不想|不需要|关闭|關閉|不方便).{0,8}(?:语音|語音)|(?:语音|語音).{0,4}(?:不要|关掉|關掉|关闭|關閉)|只(?:发|發|用)文字|用文字(?:回复|回覆)|文字就好/.test(source);
     if (plan.coverId) {
       const at = Date.now(), history = (this.songAt.get(group) ?? []).filter(t => at - t < 3600000);

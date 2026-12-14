@@ -4,11 +4,12 @@ export type Pair = [string, string];
 type Team = { code: string; name: string; region: string; wins: number; losses: number; opponents: string[]; gpr?: number; rank?: number; ratingAt?: string };
 type Match = { id: string; startAt: string; state: string; teams: Pair; score: [number, number]; winner?: string; round?: number; before?: [number,number]; bestOf?: number };
 export type DrawScenario = { condition: string; conditional: boolean; pool: string[]; legalCount: number; legalOpponents: Record<string,string[]>; blockedPairs: Pair[]; preferred: Pair[][]; rankingsAvailable: boolean };
-export type WorldsSnapshot = { status: 'ok' | 'partial' | 'unavailable'; year: number; checkedAt: string; sources: string[]; completedSeries: number; rulesVerified: boolean; problems: string[]; teams: Team[]; pool21: string[]; unresolved: string[]; scenarios: DrawScenario[]; announcedPairs: Pair[]; matches?: Match[] };
+export type WorldsSnapshot = { status: 'ok' | 'partial' | 'unavailable'; year: number; checkedAt: string; sources: string[]; completedSeries: number; rulesVerified: boolean; problems: string[]; teams: Team[]; pool21: string[]; unresolved: string[]; scenarios: DrawScenario[]; announcedPairs: Pair[]; matches?: Match[]; stageMatches?: Array<Match & { stage: string }> };
 const scheduleURL = 'https://lolesports.com/en-US?leagueGroup=worlds';
 const beijing = (value = Date.now()): string => new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium' }).format(value) + ' +08:00';
 export function isWorldsDataQuestion(text: string): boolean {
-  return /英雄联盟|英雄聯盟|\bLPL\b|Worlds/i.test(text) && /全球总决赛|全球總決賽|世界赛|世界賽|瑞士轮|瑞士輪|Worlds/i.test(text) && /瑞士轮|瑞士輪|swiss|对阵|對陣|对局|對局|比分|赛程|賽程|战绩|戰績|抽签|抽籤|分析|预测|預測/i.test(text);
+  return /世界[赛賽]|全球[总總]决[赛賽]|\bWorlds\b|(?:英雄联盟|英雄聯盟|\bLOL\b).{0,25}(?:八强|四强|半决赛|决赛)/i.test(text) &&
+    /瑞士|swiss|八[强強]|四[强強]|半[决決][赛賽]|[决決][赛賽]|淘汰|对阵|對陣|对局|對局|比分|赛程|賽程|战绩|戰績|抽签|抽籤|分析|预测|預測|数据|數據|再搜|重新查/i.test(text);
 }
 export function isSwiss21Question(text: string): boolean { return /瑞士轮|瑞士輪|swiss/i.test(text) && /2\s*[-:：–]\s*1|两胜一负|兩勝一負/.test(text); }
 function objectEnd(text: string, start: number): number {
@@ -35,12 +36,8 @@ export function enumerateSwissDraws(pool: string[], played: Pair[]): Pair[][] {
 function scenario(pool: string[], condition: string, conditional: boolean, played: Pair[], teams: Team[]): DrawScenario {
   const draws=enumerateSwissDraws(pool,played), map=new Map(teams.map(t=>[t.code,t])), lpl=pool.filter(t=>map.get(t)?.region==='cn');
   const rankingsAvailable=pool.every(t=>Number.isFinite(map.get(t)?.gpr));
-  const cost=(draw: Pair[]): number[] => {
-    let derby=0;const gaps:number[]=[];
-    for (const [a,b] of draw) { const ta=map.get(a)!,tb=map.get(b)!; if (ta.region==='cn'&&tb.region==='cn') derby++; else if (rankingsAvailable&&ta.region==='cn') gaps.push(tb.gpr!-ta.gpr!); else if (rankingsAvailable&&tb.region==='cn') gaps.push(ta.gpr!-tb.gpr!); }
-    return [derby,...gaps.sort((a,b)=>b-a)];
-  };
-  const compare=(a:Pair[],b:Pair[])=> {const x=cost(a),y=cost(b);for(let i=0;i<Math.max(x.length,y.length);i++){const n=(x[i]??0)-(y[i]??0);if(n)return n;}return JSON.stringify(a).localeCompare(JSON.stringify(b));};
+  const derbies = (draw: Pair[]) => draw.filter(([a, b]) => map.get(a)?.region === 'cn' && map.get(b)?.region === 'cn').length;
+  const compare = (a: Pair[], b: Pair[]) => derbies(a) - derbies(b) || JSON.stringify(a).localeCompare(JSON.stringify(b));
   const sorted=[...draws].sort(compare);
   return {condition,conditional,pool:[...pool].sort(),legalCount:draws.length,rankingsAvailable,
     legalOpponents:Object.fromEntries(lpl.map(t=>[t,[...new Set(draws.flatMap(d=>d.filter(p=>p.includes(t)).map(p=>p[0]===t?p[1]:p[0])))].sort()])),
@@ -50,6 +47,7 @@ export function buildWorldsSnapshot(html: string, primer: string, year: number, 
   const base: WorldsSnapshot={status:'unavailable',year,checkedAt:beijing(now),sources:[scheduleURL,`https://lolesports.com/en-US/news/worlds-${year}-primer`],completedSeries:0,rulesVerified:false,problems:[],teams:[],pool21:[],unresolved:[],scenarios:[],announcedPairs:[]};
   base.rulesVerified = /same record/i.test(primer) && /not be re-matched against a repeat opponent/i.test(primer) && /same-region matchups are permitted starting with Round 2/i.test(primer);
   if(!base.rulesVerified)base.problems.push('未从当届官方说明同时核实同战绩、不重复交手及第二轮起允许同赛区三项规则，暂不枚举。');
+  base.stageMatches = extractWorldsStages(html, year, now);
   const matches=new Map<string,Match>(),conflicts=new Set<string>();
   for(const e of extractRiotObjects(html,'EventMatch')) {
     if(e.league?.slug!=='worlds'||String(e.tournament?.name)!==String(year)||e.blockName!=='Swiss'||!/^\d+$/.test(String(e.id))||!Number.isFinite(Date.parse(e.startTime))||new Date(e.startTime).getUTCFullYear()!==year)continue;
@@ -98,10 +96,11 @@ export function buildWorldsSnapshot(html: string, primer: string, year: number, 
   const pool=new Set(base.pool21);
   if(base.scenarios.some(s=>!s.conditional))for(const m of matches.values())if(m.teams.every(t=>pool.has(t))&&!played.some(p=>pairKey(...p)===pairKey(...m.teams)))base.announcedPairs.push(m.teams);
   base.matches=[...matches.values()];
+  if(!base.completedSeries && base.stageMatches.length) { base.status = 'partial'; return base; }
   if(!base.completedSeries){base.problems.push('未取得可核实的本届瑞士轮完赛数据。');return base;}
   base.status=base.scenarios.some(s=>!s.conditional)?'ok':'partial';return base;
 }
-async function riotPage(url: string, signal:AbortSignal):Promise<string> {
+export async function riotPage(url: string, signal:AbortSignal):Promise<string> {
   let u=new URL(url);const deadline=AbortSignal.any([signal,AbortSignal.timeout(20000)]);
   for(let hop=0;hop<4;hop++) {
     if(u.protocol!=='https:'||!['lolesports.com','www.lolesports.com'].includes(u.hostname)||u.username||u.password||u.port)throw Error('OFFICIAL_URL_ONLY');
@@ -134,7 +133,7 @@ export function renderSwiss21Report(data:WorldsSnapshot):string {
     lines.push('',`${data.scenarios.length>1?'情景'+(i+1)+'：':''}${s.condition}`, '池内：'+s.pool.join('、')+`；常规合法组合${s.legalCount}种。`);
     for(const [t,opponents]of Object.entries(s.legalOpponents))lines.push(t+'可遇到：'+opponents.join('、')+'。');
     if(s.blockedPairs.length)lines.push('排除已经交手：'+s.blockedPairs.map(p=>p.join('—')).join('、')+'。');
-    if(!data.announcedPairs.length&&s.preferred.length)lines.push('以减少LPL内战、争取更多队伍直接晋级为目标，'+(s.rankingsAvailable?'再按官网GPR分差作粗略参考，':'未取得完整排名，只列结构可行示例，')+'一种较有利组合：'+s.preferred[0].map(p=>p.join('—')).join('；')+'。');
+    if(!data.announcedPairs.length&&s.preferred.length)lines.push('以减少LPL内战为目标的合法组合示例：'+s.preferred[0].map(p=>p.join('—')).join('；')+'。');
     if(!s.legalCount)lines.push('常规限制下无完整方案，需要核对官方裁判处理，程序不会自行放宽重赛条件。');
   }
   if(!data.scenarios.length)lines.push('第三轮名单或前序战绩仍不完整，当前只能列已确认队伍，不能给出完整可能对局。');
@@ -153,7 +152,7 @@ export function resolveWorldsQuestion(source:ContextMessage,messages:ContextMess
     if(m.groupId!==source.groupId||(!m.isSelf&&m.userId!==source.userId)||m.timestamp>source.timestamp||source.timestamp-m.timestamp>30*60000)continue;
     if(isWorldsDataQuestion(m.text)||(m.isSelf&&/核对20\d{2}全球总决赛官网数据|世界赛.*官网核验/.test(m.text))){
       const year=/20\d{2}/.exec(source.text)?.[0]??/20\d{2}/.exec(m.text)?.[0]??'';
-      return '英雄联盟'+year+'全球总决赛瑞士轮：'+source.text;
+      return '英雄联盟'+year+'全球总决赛：'+source.text;
     }
   }
 }
@@ -171,17 +170,16 @@ export function renderLowerSwissReport(data:WorldsSnapshot):string {
   const remaining=zero.filter(t=>!known.has(t.code));
   if(remaining.length===2&&!remaining[0].opponents.includes(remaining[1].code)){pending.push([remaining[0].code,remaining[1].code]);lines.push(remaining.map(t=>t.code).join('—')+'：按剩余同战绩队伍推得，尚未从当前页面核实这场安排/结果。');}
   if(!zero.length&&!lines.some(l=>l.includes('以0-3出局')))lines.push('当前页面没有足够的0-2组赛果，不能把缺数据当作比赛未打。');
-  for(const [a,b]of pending){const ta=map.get(a)!,tb=map.get(b)!;if(Number.isFinite(ta.gpr)&&Number.isFinite(tb.gpr)&&ta.gpr!==tb.gpr)lines.push('仅按官网GPR粗看偏向'+(ta.gpr!>tb.gpr!?a:b)+'；不是确定结果，不编具体比分或胜率。');}
   lines.push('','当前已核实的1-2队伍：'+(pool.join('、')||'暂无完整名单')+'。');
   const ended12=(data.matches??[]).filter(m=>m.before?.[0]===1&&m.before?.[1]===2&&m.winner);
   const fixed12=(data.matches??[]).filter(m=>m.state!=='completed'&&m.teams.every(t=>pool.includes(t)));
   if(ended12.length||fixed12.length){
     for(const m of ended12)lines.push('1-2组已结束：'+m.teams[0]+' '+m.score[0]+'-'+m.score[1]+' '+m.teams[1]+'；胜者'+m.winner+'进入2-2，败者出局。');
-    for(const m of fixed12){lines.push((/inprogress|in_progress|live/i.test(m.state)?'1-2组进行中：':'1-2组官网已列出：')+m.teams.join('—')+'。');const a=map.get(m.teams[0])!,b=map.get(m.teams[1])!;if(Number.isFinite(a.gpr)&&Number.isFinite(b.gpr)&&a.gpr!==b.gpr)lines.push('按官网GPR粗看偏向'+(a.gpr!>b.gpr!?a.code:b.code)+'；不是确定赛果或精确胜率。');}
+    for(const m of fixed12){lines.push((/inprogress|in_progress|live/i.test(m.state)?'1-2组进行中：':'1-2组官网已列出：')+m.teams.join('—')+'。');}
     return lines.concat('已经公布/结束的对局按实际状态展示，不重新拼接对阵。','来源：',...data.sources).join('\n');
   }
   const played:Pair[]=[];for(const t of data.teams)for(const o of t.opponents)if(!played.some(p=>pairKey(...p)===pairKey(t.code,o)))played.push([t.code,o]);
-  const show=(members:string[],condition:string)=>{const draw=scenario(members,condition,condition!=='完整1-2池',played,data.teams);lines.push(condition+'：'+draw.pool.join('、')+'；常规合法配对'+draw.legalCount+'种。');for(const [t,opponents]of Object.entries(draw.legalOpponents))lines.push(t+'可遇到：'+opponents.join('、')+'。');if(draw.blockedPairs.length)lines.push('排除重赛：'+draw.blockedPairs.map(p=>p.join('—')).join('、')+'。');if(draw.preferred.length)lines.push((Object.keys(draw.legalOpponents).length?'按避免内战、GPR粗比的一种参考组合：':'此分支没有LPL队伍，一种可行配对示例：')+draw.preferred[0].map(p=>p.join('—')).join('；')+'。');};
+  const show=(members:string[],condition:string)=>{const draw=scenario(members,condition,condition!=='完整1-2池',played,data.teams);lines.push(condition+'：'+draw.pool.join('、')+'；常规合法配对'+draw.legalCount+'种。');for(const [t,opponents]of Object.entries(draw.legalOpponents))lines.push(t+'可遇到：'+opponents.join('、')+'。');if(draw.blockedPairs.length)lines.push('排除重赛：'+draw.blockedPairs.map(p=>p.join('—')).join('、')+'。');if(draw.preferred.length)lines.push((Object.keys(draw.legalOpponents).length?'以避免内战为目标的合法组合示例：':'此分支没有LPL队伍，一种可行配对示例：')+draw.preferred[0].map(p=>p.join('—')).join('；')+'。');};
   if(data.rulesVerified&&pool.length===6)show(pool,'完整1-2池');
   else if(data.rulesVerified&&pending.length>0&&pending.length<=2&&pool.length+pending.length===6&&new Set(pending.flat()).size===zero.length){
     let choices:{members:string[];label:string[]}[]=[{members:pool,label:[]}];for(const pair of pending)choices=choices.flatMap(c=>pair.map(winner=>({members:[...c.members,winner],label:[...c.label,winner+'胜过'+pair.find(t=>t!==winner)]})));
@@ -195,6 +193,8 @@ export function swissScoreQuestion(text:string):boolean {
   return /(?<!\d)[012]\s*[-:：–]\s*[012](?!\d)/.test(text)&&(/预测|預測|分析|结果|結果|对阵|對陣|对局|對局|情况|情況|名单|名單|谁|誰|呢|怎么样|怎麼樣|[？?]/.test(text)||/^\s*[012]\s*[-:：–]\s*[012]\s*$/.test(text))&&!/CS2|CSGO|反恐|DOTA|无畏契约|無畏契約|足球|篮球|籃球|NBA|英超|欧冠|歐冠|MSI|季中赛|季中賽/i.test(text);
 }
 export function renderLiveSwissReport(data:WorldsSnapshot,question:string):string {
+  if (/八[强強]|四[强強]|半[决決][赛賽]|淘汰|quarter|semi|finals/i.test(question) &&
+      !/瑞士|swiss/i.test(question)) return renderWorldsStages(data, question);
   const requested=[...new Set([...question.matchAll(/(?<!\d)([012])\s*[-:：–]\s*([012])(?!\d)/g)].map(m=>m[1]+'-'+m[2]))];
   if(requested.length&&requested.every(r=>r==='0-2'||r==='1-2'))return renderLowerSwissReport(data);
   const lines=['英雄联盟'+data.year+'全球总决赛瑞士轮实时查询，核验时间：'+data.checkedAt];
@@ -206,7 +206,7 @@ export function renderLiveSwissReport(data:WorldsSnapshot,question:string):strin
     const done=(data.matches??[]).filter(m=>m.winner).sort((a,b)=>a.startAt.localeCompare(b.startAt)).slice(-4);
     if(done.length)lines.push('最近已完成对局：',...done.map(m=>m.teams[0]+' '+m.score[0]+'-'+m.score[1]+' '+m.teams[1]));
     const pending=(data.matches??[]).filter(m=>m.state!=='completed').sort((a,b)=>a.startAt.localeCompare(b.startAt)).slice(0,4);
-    for(const m of pending){lines.push((/inprogress|in_progress|live/i.test(m.state)?'官网进行中：':'官网已列出：')+m.teams.join('—')+'，'+beijing(Date.parse(m.startAt)));const a=map.get(m.teams[0]),b=map.get(m.teams[1]);if(a&&b&&Number.isFinite(a.gpr)&&Number.isFinite(b.gpr)&&a.gpr!==b.gpr)lines.push('只按官网GPR粗看偏向'+(a.gpr!>b.gpr!?a.code:b.code)+'，不是确定结果或精确胜率。');}
+    for(const m of pending){lines.push((/inprogress|in_progress|live/i.test(m.state)?'官网进行中：':'官网已列出：')+m.teams.join('—')+'，'+beijing(Date.parse(m.startAt)));}
     return lines.concat('上述是本次重新读取的数据；官网未给出具体名单或赛果的部分仍待核实。','来源：',...data.sources).join('\n');
   }
   const expected:Record<string,number>={'0-0':16,'1-0':8,'0-1':8,'1-1':8,'2-0':4,'0-2':4,'2-1':6,'1-2':6,'2-2':6};
@@ -214,13 +214,60 @@ export function renderLiveSwissReport(data:WorldsSnapshot,question:string):strin
     const completed=(data.matches??[]).filter(m=>m.before?.[0]===w&&m.before?.[1]===l&&m.winner);
     for(const m of completed.slice(-8))lines.push('已结束：'+m.teams[0]+' '+m.score[0]+'-'+m.score[1]+' '+m.teams[1]+'；胜者'+m.winner+'。');
     const fixtures=(data.matches??[]).filter(m=>m.state!=='completed'&&m.teams.every(t=>pool.includes(t)));
-    for(const m of fixtures){const a=map.get(m.teams[0])!,b=map.get(m.teams[1])!;lines.push((/inprogress|in_progress|live/i.test(m.state)?'进行中':'官网已列出')+'：'+m.teams.join('—')+'；时间'+beijing(Date.parse(m.startAt))+'。');if(Number.isFinite(a.gpr)&&Number.isFinite(b.gpr)&&a.gpr!==b.gpr)lines.push('仅按官网GPR粗看偏向'+(a.gpr!>b.gpr!?a.code:b.code)+'，不是赛果或精确胜率。');}
-    if(!fixtures.length&&!completed.length&&pool.length===expected[record]&&pool.length<=8&&data.rulesVerified&&!data.problems.some(p=>p.includes('前序'))){const draw=scenario(pool,'当前'+record+'池',false,played,data.teams);lines.push('按同战绩、常规不重赛，完整合法配对'+draw.legalCount+'种。');for(const[t,opp]of Object.entries(draw.legalOpponents))lines.push(t+'可遇到：'+opp.join('、')+'。');if(draw.blockedPairs.length)lines.push('排除重赛：'+draw.blockedPairs.map(p=>p.join('—')).join('、')+'。');if(draw.preferred.length)lines.push('以减少LPL内战、再按GPR粗比的一种参考组合：'+draw.preferred[0].map(p=>p.join('—')).join('；')+'。');}
+    for(const m of fixtures){lines.push((/inprogress|in_progress|live/i.test(m.state)?'进行中':'官网已列出')+'：'+m.teams.join('—')+'；时间'+beijing(Date.parse(m.startAt))+'。');}
+    if(!fixtures.length&&!completed.length&&pool.length===expected[record]&&pool.length<=8&&data.rulesVerified&&!data.problems.some(p=>p.includes('前序'))){const draw=scenario(pool,'当前'+record+'池',false,played,data.teams);lines.push('按同战绩、常规不重赛，完整合法配对'+draw.legalCount+'种。');for(const[t,opp]of Object.entries(draw.legalOpponents))lines.push(t+'可遇到：'+opp.join('、')+'。');if(draw.blockedPairs.length)lines.push('排除重赛：'+draw.blockedPairs.map(p=>p.join('—')).join('、')+'。');if(draw.preferred.length)lines.push('以减少LPL内战为目标的合法组合示例：'+draw.preferred[0].map(p=>p.join('—')).join('；')+'。');}
     else if(!fixtures.length&&!completed.length)lines.push('当前池不完整或首轮抽签另有分档限制，不能把剩余队伍重新拼成已确定对阵。');
   }
   lines.push('进行中和未完赛的结果只作条件预测；已公布对阵不再当作待抽签。GPR不是胜率，合法组合不保证等概率。','来源：',...data.sources);return lines.join('\n');
 }
 
 export function isWorldsFollowupQuestion(text:string):boolean {
-  return !/CS2|CSGO|反恐|DOTA|无畏契约|足球|篮球|NBA|英超|欧冠|MSI|面试|笔试|考试|抽卡/i.test(text) && (swissScoreQuestion(text)||/下一轮|下一輪|下轮|下輪|后续对阵|後續對陣|现在.*(?:战绩|对阵|比赛|打到哪)|谁晋级|谁出局|^那?(?:接下来|接下來)呢[？?]?$/.test(text));
+  return !/CS2|CSGO|反恐|DOTA|无畏契约|足球|篮球|NBA|英超|欧冠|MSI|面试|笔试|考试|抽卡/i.test(text) && (swissScoreQuestion(text)||/八[强強]|四[强強]|半[决決][赛賽]|淘汰赛|淘汰賽|重新搜|重新查|再搜|最新数据|最新數據|下一轮|下一輪|下轮|下輪|后续对阵|後續對陣|现在.*(?:战绩|对阵|比赛|打到哪)|谁晋级|谁出局|^那?(?:接下来|接下來)呢[？?]?$/.test(text));
+}
+
+
+export function extractWorldsStages(html: string, year: number, now = Date.now()): Array<Match & { stage: string }> {
+  const matches = new Map<string, Match & { stage: string }>();
+  const conflicts = new Set<string>();
+  for (const event of extractRiotObjects(html, 'EventMatch')) {
+    if (event.league?.slug !== 'worlds' || String(event.tournament?.name) !== String(year) ||
+        !['Quarterfinals', 'Semifinals', 'Finals'].includes(event.blockName) ||
+        !/^\d+$/.test(String(event.id)) || !Number.isFinite(Date.parse(event.startTime))) continue;
+    const teams = event.matchTeams;
+    if (!Array.isArray(teams) || teams.length !== 2 || teams.some(team => !/^[A-Z0-9-]{1,12}$/.test(team.code))) continue;
+    const score = teams.map(team => Number(team.result?.gameWins));
+    const bestOf = Number(event.match?.strategy?.count);
+    const completed = event.state === 'completed' && event.match?.state === 'completed';
+    const winner = teams.find(team => team.result?.outcome === 'win');
+    if (completed && (bestOf !== 5 || !winner || teams.some(team => team.code === 'TBD') ||
+        teams.filter(team => team.result?.outcome === 'win').length !== 1 ||
+        teams.filter(team => team.result?.outcome === 'loss').length !== 1 ||
+        score.some(value => !Number.isInteger(value) || value < 0) ||
+        Number(winner.result.gameWins) !== 3 || Math.max(...score) !== 3 || Math.min(...score) >= 3 ||
+        Date.parse(event.startTime) > now)) continue;
+    if (event.state === 'completed' && !completed) continue;
+    const item: Match & { stage: string } = {
+      id: String(event.id), stage: event.blockName, startAt: event.startTime,
+      state: completed ? 'completed' : String(event.state), teams: [teams[0].code, teams[1].code],
+      score: completed ? [score[0], score[1]] : [0, 0], bestOf,
+      ...(completed ? { winner: winner.code } : {}),
+    };
+    const previous = matches.get(item.id);
+    if (previous?.winner && item.winner && JSON.stringify([previous.teams, previous.score]) !== JSON.stringify([item.teams, item.score])) conflicts.add(item.id);
+    if (!previous || item.winner) matches.set(item.id, item);
+  }
+  return [...matches.values()].filter(match => !conflicts.has(match.id)).sort((a, b) => a.startAt.localeCompare(b.startAt));
+}
+
+export function renderWorldsStages(snapshot: WorldsSnapshot, question: string): string {
+  const stage = /四[强強]|半[决決][赛賽]|semi/i.test(question) ? 'Semifinals' :
+    /八[强強]|quarter/i.test(question) ? 'Quarterfinals' : undefined;
+  const labels: Record<string, string> = { Quarterfinals: '八强', Semifinals: '四强', Finals: '决赛' };
+  const matches = (snapshot.stageMatches ?? []).filter(match => !stage || match.stage === stage);
+  return ['Worlds ' + snapshot.year + ' 淘汰赛，核验时间 ' + snapshot.checkedAt,
+    ...matches.map(match => labels[match.stage] + ' ' + beijing(Date.parse(match.startAt)) + ' Bo' + match.bestOf +
+      ' ' + match.teams.join(match.winner ? ' ' + match.score.join('-') + ' ' : ' 对 ') +
+      (match.winner ? '，胜者 ' + match.winner : match.state === 'inProgress' ? '，官网标记进行中' : '，官网尚无最终比分')),
+    ...(!matches.length ? ['本次官网返回未覆盖该阶段，保留缺失状态。'] : []),
+  ].join('\n');
 }

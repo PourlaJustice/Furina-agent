@@ -82,7 +82,7 @@ export class OneBotClient {
       void this.call('get_login_info', {}).then((value) => {
         const info = value as { user_id?: unknown };
         console.log(`[QQ] 登录身份=${String(info?.user_id ?? '未知')}`);
-      }).catch(() => console.warn('[QQ] 获取登录身份失败，请检查NapCat在线状态'));
+      }).catch(() => console.warn('[QQ] 获取登录身份失败，请检查 OneBot 网关及 QQ 在线状态'));
     });
     socket.addEventListener('message', (frame) => {
       if (this.socket !== socket) return;
